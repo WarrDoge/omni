@@ -1,0 +1,3 @@
+from _typeshed import FloatInt, ReadableBuffer
+
+def geohash(latitude: FloatInt, longitude: FloatInt, datedow: ReadableBuffer) -> None: ...
