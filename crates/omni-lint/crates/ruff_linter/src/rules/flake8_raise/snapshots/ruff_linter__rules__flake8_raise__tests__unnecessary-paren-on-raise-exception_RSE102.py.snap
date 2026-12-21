@@ -1,0 +1,34 @@
+---
+source: crates/ruff_linter/src/rules/flake8_raise/mod.rs
+---
+RSE102 [*] Unnecessary parentheses on raised exception
+ --> RSE102.py:3:5
+  |
+1 | # RSE102
+2 | raise TypeError \
+3 |     ()
+  |     ^^
+4 |
+5 | # RSE102
+  |
+help: Remove unnecessary parentheses
+  |
+2 | raise TypeError \
+  -     ()
+3 +     
+4 |
+  |
+
+RSE102 [*] Unnecessary parentheses on raised exception
+ --> RSE102.py:7:5
+  |
+5 | # RSE102
+6 | raise TypeError \
+7 |     ();
+  |     ^^
+help: Remove unnecessary parentheses
+  |
+6 | raise TypeError \
+  -     ();
+7 +     ;
+  |

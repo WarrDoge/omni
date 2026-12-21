@@ -1,0 +1,115 @@
+---
+source: crates/ruff_linter/src/rules/pyupgrade/mod.rs
+---
+UP004 [*] Class `A` inherits from `object`
+ --> UP004.py:2:5
+  |
+1 | class A(
+2 |     object,
+  |     ^^^^^^
+3 | ):
+4 |     ...
+  |
+help: Remove `object` inheritance
+  |
+  - class A(
+  -     object,
+  - ):
+1 + class A:
+2 |     ...
+  |
+
+UP004 [*] Class `A` inherits from `object`
+  --> UP004.py:8:5
+   |
+ 7 | class A(
+ 8 |     object,
+   |     ^^^^^^
+ 9 |     #
+10 | ):
+   |
+help: Remove `object` inheritance
+  |
+6 |
+  - class A(
+  -     object,
+  -     #
+  - ):
+7 + class A:
+8 |     ...
+  |
+note: This is an unsafe fix and may change runtime behavior
+
+UP004 [*] Class `A` inherits from `object`
+  --> UP004.py:15:5
+   |
+14 | class A(
+15 |     object
+   |     ^^^^^^
+16 |     #
+17 | ):
+   |
+help: Remove `object` inheritance
+   |
+13 |
+   - class A(
+   -     object
+   -     #
+   - ):
+14 + class A:
+15 |     ...
+   |
+note: This is an unsafe fix and may change runtime behavior
+
+UP004 [*] Class `B` inherits from `object`
+  --> UP004.py:23:5
+   |
+21 | class B(
+22 |     A,
+23 |     object,
+   |     ^^^^^^
+24 | ):
+25 |     ...
+   |
+help: Remove `object` inheritance
+   |
+22 |     A,
+   -     object,
+23 | ):
+   |
+
+UP004 [*] Class `B` inherits from `object`
+  --> UP004.py:31:5
+   |
+29 |     # Comment on A.
+30 |     A,
+31 |     object,
+   |     ^^^^^^
+32 | ):
+33 |     ...
+   |
+help: Remove `object` inheritance
+   |
+30 |     A,
+   -     object,
+31 | ):
+   |
+
+UP004 [*] Class `A` inherits from `object`
+  --> UP004.py:37:5
+   |
+36 | class A(
+37 |     object,
+   |     ^^^^^^
+38 | ):
+39 |     ...
+   |
+help: Remove `object` inheritance
+   |
+35 |
+   - class A(
+   -     object,
+   - ):
+36 + class A:
+37 |     ...
+   |

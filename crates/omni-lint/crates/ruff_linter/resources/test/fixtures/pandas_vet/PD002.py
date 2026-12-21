@@ -1,0 +1,16 @@
+import pandas as pd
+
+x = pd.DataFrame()
+
+x.drop(
+    inplace=True,
+    columns=["a"],
+    axis=1,
+)
+
+if True:
+    x.drop(
+        inplace=True,
+        columns=["a"],
+        axis=1,
+    )

@@ -1,0 +1,160 @@
+//! Rules from [pep8-naming](https://pypi.org/project/pep8-naming/).
+mod helpers;
+pub(crate) mod rules;
+pub mod settings;
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use anyhow::Result;
+    use rustc_hash::FxHashMap;
+    use test_case::test_case;
+
+    use crate::registry::Rule;
+    use crate::rules::pep8_naming::settings::IgnoreNames;
+    use crate::rules::{flake8_import_conventions, pep8_naming};
+    use crate::test::test_path;
+    use crate::{assert_diagnostics, settings};
+
+    #[test_case(Rule::NonLowercaseParameterName, Path::new("N804.py"))]
+    #[test_case(Rule::ClassMethodReceiverNotNamedCls, Path::new("N804.py"))]
+    #[test_case(Rule::InstanceMethodReceiverNotNamedSelf, Path::new("N805.py"))]
+    #[test_case(Rule::CamelCaseImportedAsAcronym, Path::new("N817.py"))]
+    #[test_case(
+        Rule::InvalidModuleName,
+        Path::new("N999/module/mod with spaces/__init__.py")
+    )]
+    #[test_case(
+        Rule::InvalidModuleName,
+        Path::new("N999/module/mod with spaces/file.py")
+    )]
+    #[test_case(Rule::InvalidModuleName, Path::new("N999/module/flake9/__init__.py"))]
+    #[test_case(Rule::InvalidModuleName, Path::new("N999/module/MODULE/__init__.py"))]
+    #[test_case(Rule::InvalidModuleName, Path::new("N999/module/MODULE/file.py"))]
+    #[test_case(
+        Rule::InvalidModuleName,
+        Path::new("N999/module/mod-with-dashes/__init__.py")
+    )]
+    #[test_case(
+        Rule::InvalidModuleName,
+        Path::new("N999/module/valid_name/__init__.py")
+    )]
+    #[test_case(Rule::InvalidModuleName, Path::new("N999/module/no_module/test.txt"))]
+    #[test_case(
+        Rule::InvalidModuleName,
+        Path::new("N999/module/valid_name/file-with-dashes.py")
+    )]
+    #[test_case(
+        Rule::InvalidModuleName,
+        Path::new("N999/module/valid_name/__main__.py")
+    )]
+    #[test_case(
+        Rule::InvalidModuleName,
+        Path::new("N999/module/invalid_name/0001_initial.py")
+    )]
+    #[test_case(
+        Rule::InvalidModuleName,
+        Path::new("N999/module/valid_name/__setup__.py")
+    )]
+    #[test_case(
+        Rule::InvalidModuleName,
+        Path::new("N999/module/valid_name/file-with-dashes")
+    )]
+    #[test_case(
+        Rule::InvalidModuleName,
+        Path::new("N999/module/invalid_name/import.py")
+    )]
+    fn rules(rule_code: Rule, path: &Path) -> Result<()> {
+        let snapshot = format!("{}_{}", rule_code.name(), path.to_string_lossy());
+        let diagnostics = test_path(
+            Path::new("pep8_naming").join(path).as_path(),
+            &settings::LinterSettings {
+                ..settings::LinterSettings::for_rule(rule_code)
+            },
+        )?;
+        assert_diagnostics!(snapshot, diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn camelcase_imported_as_incorrect_convention() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("pep8_naming").join("N817.py").as_path(),
+            &settings::LinterSettings {
+                flake8_import_conventions: flake8_import_conventions::settings::Settings {
+                    aliases: FxHashMap::from_iter([(
+                        "xml.etree.ElementTree".to_string(),
+                        "XET".to_string(),
+                    )]),
+                    ..Default::default()
+                },
+                ..settings::LinterSettings::for_rule(Rule::CamelCaseImportedAsAcronym)
+            },
+        )?;
+        assert_diagnostics!(diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn classmethod_decorators() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("pep8_naming").join("N805.py").as_path(),
+            &settings::LinterSettings {
+                pep8_naming: pep8_naming::settings::Settings {
+                    classmethod_decorators: vec![
+                        "classmethod".to_string(),
+                        "pydantic.validator".to_string(),
+                        "expression".to_string(),
+                    ],
+                    ..Default::default()
+                },
+                ..settings::LinterSettings::for_rule(Rule::InstanceMethodReceiverNotNamedSelf)
+            },
+        )?;
+        assert_diagnostics!(diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn staticmethod_decorators() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("pep8_naming").join("N805.py").as_path(),
+            &settings::LinterSettings {
+                pep8_naming: pep8_naming::settings::Settings {
+                    staticmethod_decorators: vec![
+                        "staticmethod".to_string(),
+                        "thisisstatic".to_string(),
+                    ],
+                    ..Default::default()
+                },
+                ..settings::LinterSettings::for_rule(Rule::InstanceMethodReceiverNotNamedSelf)
+            },
+        )?;
+        assert_diagnostics!(diagnostics);
+        Ok(())
+    }
+
+    #[test_case(Rule::InvalidModuleName, "N999/badAllowed/__init__.py")]
+    fn ignore_names(rule_code: Rule, path: &str) -> Result<()> {
+        let snapshot = format!("ignore_names_{}_{path}", rule_code.name());
+        let diagnostics = test_path(
+            PathBuf::from_iter(["pep8_naming", "ignore_names", path]).as_path(),
+            &settings::LinterSettings {
+                pep8_naming: pep8_naming::settings::Settings {
+                    ignore_names: IgnoreNames::from_patterns([
+                        "*allowed*".to_string(),
+                        "*Allowed*".to_string(),
+                        "*ALLOWED*".to_string(),
+                        "BA".to_string(),
+                    ])
+                    .unwrap(),
+                    ..Default::default()
+                },
+                ..settings::LinterSettings::for_rule(rule_code)
+            },
+        )?;
+        assert_diagnostics!(snapshot, diagnostics);
+        Ok(())
+    }
+}

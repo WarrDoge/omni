@@ -1,0 +1,92 @@
+---
+source: crates/ruff_linter/src/rules/flake8_pytest_style/mod.rs
+---
+PT027 [*] Use `pytest.raises` instead of unittest-style `assertRaises`
+ --> PT027_1.py:7:14
+  |
+5 | class Test(unittest.TestCase):
+6 |     def test_rewrite_references_multiple_items(self):
+7 |         with self.assertRaises(ValueError) as e1, \
+  |              ^^^^^^^^^^^^^^^^^
+8 |             self.assertRaises(ValueError) as e2:
+9 |             raise ValueError
+  |
+help: Replace `assertRaises` with `pytest.raises`
+   |
+6  |     def test_rewrite_references_multiple_items(self):
+   -         with self.assertRaises(ValueError) as e1, \
+7  +         with pytest.raises(ValueError) as e1, \
+8  |             self.assertRaises(ValueError) as e2:
+9  |             raise ValueError
+10 |
+11 |         print(e1.foo)
+   -         print(e1.exception)
+12 +         print(e1.value)
+13 |
+   |
+note: This is an unsafe fix and may change runtime behavior
+
+PT027 [*] Use `pytest.raises` instead of unittest-style `assertRaises`
+ --> PT027_1.py:8:13
+  |
+6 |     def test_rewrite_references_multiple_items(self):
+7 |         with self.assertRaises(ValueError) as e1, \
+8 |             self.assertRaises(ValueError) as e2:
+  |             ^^^^^^^^^^^^^^^^^
+9 |             raise ValueError
+  |
+help: Replace `assertRaises` with `pytest.raises`
+   |
+7  |         with self.assertRaises(ValueError) as e1, \
+   -             self.assertRaises(ValueError) as e2:
+8  +             pytest.raises(ValueError) as e2:
+9  |             raise ValueError
+--------------------------------------------------------------------------------
+14 |         print(e2.foo)
+   -         print(e2.exception)
+15 +         print(e2.value)
+16 |
+   |
+note: This is an unsafe fix and may change runtime behavior
+
+PT027 [*] Use `pytest.raises` instead of unittest-style `assertRaises`
+  --> PT027_1.py:18:14
+   |
+17 |     def test_rewrite_references_multiple_items_nested(self):
+18 |         with self.assertRaises(ValueError) as e1, \
+   |              ^^^^^^^^^^^^^^^^^
+19 |             foo(self.assertRaises(ValueError)) as e2:
+20 |             raise ValueError
+   |
+help: Replace `assertRaises` with `pytest.raises`
+   |
+17 |     def test_rewrite_references_multiple_items_nested(self):
+   -         with self.assertRaises(ValueError) as e1, \
+18 +         with pytest.raises(ValueError) as e1, \
+19 |             foo(self.assertRaises(ValueError)) as e2:
+20 |             raise ValueError
+21 |
+22 |         print(e1.foo)
+   -         print(e1.exception)
+23 +         print(e1.value)
+24 |
+   |
+note: This is an unsafe fix and may change runtime behavior
+
+PT027 [*] Use `pytest.raises` instead of unittest-style `assertRaises`
+  --> PT027_1.py:19:17
+   |
+17 |     def test_rewrite_references_multiple_items_nested(self):
+18 |         with self.assertRaises(ValueError) as e1, \
+19 |             foo(self.assertRaises(ValueError)) as e2:
+   |                 ^^^^^^^^^^^^^^^^^
+20 |             raise ValueError
+   |
+help: Replace `assertRaises` with `pytest.raises`
+   |
+18 |         with self.assertRaises(ValueError) as e1, \
+   -             foo(self.assertRaises(ValueError)) as e2:
+19 +             foo(pytest.raises(ValueError)) as e2:
+20 |             raise ValueError
+   |
+note: This is an unsafe fix and may change runtime behavior

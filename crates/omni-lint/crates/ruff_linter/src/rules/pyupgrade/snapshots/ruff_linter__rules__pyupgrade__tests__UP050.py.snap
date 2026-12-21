@@ -1,0 +1,79 @@
+---
+source: crates/ruff_linter/src/rules/pyupgrade/mod.rs
+---
+UP050 [*] Class `A` uses `metaclass=type`, which is redundant
+ --> UP050.py:2:5
+  |
+1 | class A(
+2 |     metaclass=type
+  |     ^^^^^^^^^^^^^^
+3 | ):
+4 |     ...
+  |
+help: Remove `metaclass=type`
+  |
+  - class A(
+  -     metaclass=type
+  - ):
+1 + class A:
+2 |     ...
+  |
+
+UP050 [*] Class `A` uses `metaclass=type`, which is redundant
+  --> UP050.py:8:5
+   |
+ 7 | class A(
+ 8 |     metaclass=type
+   |     ^^^^^^^^^^^^^^
+ 9 |     #
+10 | ):
+   |
+help: Remove `metaclass=type`
+  |
+6 |
+  - class A(
+  -     metaclass=type
+  -     #
+  - ):
+7 + class A:
+8 |     ...
+  |
+note: This is an unsafe fix and may change runtime behavior
+
+UP050 [*] Class `A` uses `metaclass=type`, which is redundant
+  --> UP050.py:15:5
+   |
+14 | class A(
+15 |     metaclass=type,
+   |     ^^^^^^^^^^^^^^
+16 |     #
+17 | ):
+   |
+help: Remove `metaclass=type`
+   |
+13 |
+   - class A(
+   -     metaclass=type,
+   -     #
+   - ):
+14 + class A:
+15 |     ...
+   |
+note: This is an unsafe fix and may change runtime behavior
+
+UP050 [*] Class `B` uses `metaclass=type`, which is redundant
+  --> UP050.py:23:5
+   |
+21 | class B(
+22 |     A,
+23 |     metaclass=type,
+   |     ^^^^^^^^^^^^^^
+24 | ):
+25 |     ...
+   |
+help: Remove `metaclass=type`
+   |
+22 |     A,
+   -     metaclass=type,
+23 | ):
+   |

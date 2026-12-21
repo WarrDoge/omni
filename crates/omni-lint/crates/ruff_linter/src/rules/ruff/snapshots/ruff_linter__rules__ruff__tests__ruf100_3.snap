@@ -1,0 +1,32 @@
+---
+source: crates/ruff_linter/src/rules/ruff/mod.rs
+---
+RUF100 [*] Unused blanket `noqa` directive
+ --> RUF100_3.py:1:1
+  |
+1 | # noqa
+  | ^^^^^^
+2 | # noqa # comment
+3 | pass
+  |
+help: Remove unused `noqa` directive
+  |
+  - # noqa
+1 | # noqa # comment
+  |
+
+RUF100 [*] Unused blanket `noqa` directive
+ --> RUF100_3.py:2:1
+  |
+1 | # noqa
+2 | # noqa # comment
+  | ^^^^^^
+3 | pass
+  |
+help: Remove unused `noqa` directive
+  |
+1 | # noqa
+  - # noqa # comment
+2 + # comment
+3 | pass
+  |

@@ -1,0 +1,38 @@
+---
+source: crates/ruff_linter/src/rules/flake8_pytest_style/mod.rs
+---
+PT014 [*] Duplicate of test case at index 0 in `pytest.mark.parametrize`
+  --> PT014.py:14:10
+   |
+12 |         a,
+13 |         b,
+14 |         (a),
+   |          ^
+15 |         c,
+16 |         ((a)),
+   |
+help: Remove duplicate test case
+   |
+13 |         b,
+   -         (a),
+14 |         c,
+   |
+note: This is an unsafe fix and may change runtime behavior
+
+PT014 [*] Duplicate of test case at index 0 in `pytest.mark.parametrize`
+  --> PT014.py:16:11
+   |
+14 |         (a),
+15 |         c,
+16 |         ((a)),
+   |           ^
+17 |     ],
+18 | )
+   |
+help: Remove duplicate test case
+   |
+15 |         c,
+   -         ((a)),
+16 |     ],
+   |
+note: This is an unsafe fix and may change runtime behavior

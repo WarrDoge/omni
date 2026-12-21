@@ -1,0 +1,82 @@
+//! Rules from [flake8-bandit](https://pypi.org/project/flake8-bandit/).
+mod helpers;
+pub(crate) mod rules;
+pub mod settings;
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use anyhow::Result;
+    use test_case::test_case;
+
+    use crate::registry::Rule;
+    use crate::settings::LinterSettings;
+    use crate::test::test_path;
+    use crate::{assert_diagnostics, assert_diagnostics_diff};
+
+    #[test_case(Rule::HardcodedTempFile, Path::new("S108.py"))]
+    #[test_case(Rule::SuspiciousMarkSafeUsage, Path::new("S308.py"))]
+    #[test_case(Rule::SuspiciousLxmlImport, Path::new("S410.py"))]
+    #[test_case(Rule::SuspiciousLxmlImport, Path::new("S410.pyi"))]
+    #[test_case(Rule::TryExceptPass, Path::new("S110.py"))]
+    fn rules(rule_code: Rule, path: &Path) -> Result<()> {
+        let snapshot = format!("{}_{}", rule_code.name(), path.to_string_lossy());
+        let diagnostics = test_path(
+            Path::new("flake8_bandit").join(path).as_path(),
+            &LinterSettings::for_rule(rule_code),
+        )?;
+        assert_diagnostics!(snapshot, diagnostics);
+        Ok(())
+    }
+
+    #[test_case(Rule::SuspiciousMarkSafeUsage, Path::new("S308.py"))]
+    fn preview_rules(rule_code: Rule, path: &Path) -> Result<()> {
+        let snapshot = format!("preview__{}_{}", rule_code.name(), path.to_string_lossy());
+
+        assert_diagnostics_diff!(
+            snapshot,
+            Path::new("flake8_bandit").join(path).as_path(),
+            &LinterSettings::for_rule(rule_code),
+            &LinterSettings::for_rule(rule_code).with_preview_mode()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn check_hardcoded_tmp_additional_dirs() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("flake8_bandit/S108.py"),
+            &LinterSettings {
+                flake8_bandit: super::settings::Settings {
+                    hardcoded_tmp_directory: vec![
+                        "/tmp".to_string(),
+                        "/var/tmp".to_string(),
+                        "/dev/shm".to_string(),
+                        "/foo".to_string(),
+                    ],
+                    ..Default::default()
+                },
+                ..LinterSettings::for_rule(Rule::HardcodedTempFile)
+            },
+        )?;
+        assert_diagnostics!("S108_extend", diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn check_typed_exception() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("flake8_bandit/S110.py"),
+            &LinterSettings {
+                flake8_bandit: super::settings::Settings {
+                    check_typed_exception: true,
+                    ..Default::default()
+                },
+                ..LinterSettings::for_rule(Rule::TryExceptPass)
+            },
+        )?;
+        assert_diagnostics!("S110_typed", diagnostics);
+        Ok(())
+    }
+}

@@ -1,0 +1,81 @@
+---
+source: crates/ruff_linter/src/rules/pyupgrade/mod.rs
+---
+UP010 [*] Unnecessary `__future__` import `generator_stop` for target Python version
+ --> UP010_0.py:2:5
+  |
+1 | if True:
+2 |     from __future__ import generator_stop
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+3 |     from __future__ import generators
+  |
+help: Remove unnecessary `__future__` import
+  |
+1 | if True:
+  -     from __future__ import generator_stop
+2 |     from __future__ import generators
+  |
+
+UP010 [*] Unnecessary `__future__` import `generators` for target Python version
+ --> UP010_0.py:3:5
+  |
+1 | if True:
+2 |     from __future__ import generator_stop
+3 |     from __future__ import generators
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+4 |
+5 | if True:
+  |
+help: Remove unnecessary `__future__` import
+  |
+2 |     from __future__ import generator_stop
+  -     from __future__ import generators
+3 |
+  |
+
+UP010 [*] Unnecessary `__future__` import `generator_stop` for target Python version
+ --> UP010_0.py:6:5
+  |
+5 | if True:
+6 |     from __future__ import generator_stop
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+7 |     from __future__ import invalid_module, generators
+8 |     from __future__ import generators  # comment
+  |
+help: Remove unnecessary `__future__` import
+  |
+5 | if True:
+  -     from __future__ import generator_stop
+6 |     from __future__ import invalid_module, generators
+  |
+
+UP010 [*] Unnecessary `__future__` import `generators` for target Python version
+ --> UP010_0.py:7:5
+  |
+5 | if True:
+6 |     from __future__ import generator_stop
+7 |     from __future__ import invalid_module, generators
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+8 |     from __future__ import generators  # comment
+  |
+help: Remove unnecessary `__future__` import
+  |
+6 |     from __future__ import generator_stop
+  -     from __future__ import invalid_module, generators
+7 +     from __future__ import invalid_module
+8 |     from __future__ import generators  # comment
+  |
+
+UP010 [*] Unnecessary `__future__` import `generators` for target Python version
+ --> UP010_0.py:8:5
+  |
+6 |     from __future__ import generator_stop
+7 |     from __future__ import invalid_module, generators
+8 |     from __future__ import generators  # comment
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: Remove unnecessary `__future__` import
+  |
+7 |     from __future__ import invalid_module, generators
+  -     from __future__ import generators  # comment
+  |
+note: This is an unsafe fix and may change runtime behavior

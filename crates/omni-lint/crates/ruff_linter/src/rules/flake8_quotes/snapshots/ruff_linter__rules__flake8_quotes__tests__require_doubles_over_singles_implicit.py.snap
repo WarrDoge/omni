@@ -1,0 +1,54 @@
+---
+source: crates/ruff_linter/src/rules/flake8_quotes/mod.rs
+---
+Q000 [*] Single quotes found but double quotes preferred
+ --> singles_implicit.py:2:5
+  |
+1 | x = (
+2 |     'This' \
+  |     ^^^^^^
+3 |     'is' \
+4 |     'not'
+  |
+help: Replace single quotes with double quotes
+  |
+1 | x = (
+  -     'This' \
+2 +     "This" \
+3 |     'is' \
+  |
+
+Q000 [*] Single quotes found but double quotes preferred
+ --> singles_implicit.py:3:5
+  |
+1 | x = (
+2 |     'This' \
+3 |     'is' \
+  |     ^^^^
+4 |     'not'
+5 | )
+  |
+help: Replace single quotes with double quotes
+  |
+2 |     'This' \
+  -     'is' \
+3 +     "is" \
+4 |     'not'
+  |
+
+Q000 [*] Single quotes found but double quotes preferred
+ --> singles_implicit.py:4:5
+  |
+2 |     'This' \
+3 |     'is' \
+4 |     'not'
+  |     ^^^^^
+5 | )
+  |
+help: Replace single quotes with double quotes
+  |
+3 |     'is' \
+  -     'not'
+4 +     "not"
+5 | )
+  |

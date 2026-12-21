@@ -1,0 +1,134 @@
+//! Rules from [Pylint](https://pypi.org/project/pylint/).
+pub(crate) mod helpers;
+pub(crate) mod rules;
+pub mod settings;
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use anyhow::Result;
+    use regex::Regex;
+    use ruff_python_ast::PythonVersion;
+    use rustc_hash::FxHashSet;
+    use test_case::test_case;
+
+    use crate::registry::Rule;
+    use crate::rules::pylint;
+
+    use crate::assert_diagnostics;
+    use crate::settings::LinterSettings;
+    use crate::test::test_path;
+
+    #[test_case(
+        Rule::BooleanChainedComparison,
+        Path::new("boolean_chained_comparison.py")
+    )]
+    #[test_case(Rule::EmptyComment, Path::new("empty_comment.py"))]
+    #[test_case(Rule::EmptyComment, Path::new("empty_comment_line_continuation.py"))]
+    #[test_case(Rule::ManualFromImport, Path::new("import_aliasing.py"))]
+    #[test_case(Rule::ContinueInFinally, Path::new("continue_in_finally.py"))]
+    #[test_case(
+        Rule::ImportPrivateName,
+        Path::new("import_private_name/submodule/__main__.py")
+    )]
+    #[test_case(Rule::ImportSelf, Path::new("import_self/module.py"))]
+    #[test_case(Rule::DuplicateBases, Path::new("duplicate_bases.py"))]
+    #[test_case(Rule::UnescapedBackspaceCharacter, Path::new("invalid_characters.py"))]
+    #[test_case(Rule::UnescapedEscapeCharacter, Path::new("invalid_characters.py"))]
+    #[test_case(Rule::UnescapedNullCharacter, Path::new("invalid_characters.py"))]
+    #[test_case(Rule::UnescapedSubstituteCharacter, Path::new("invalid_characters.py"))]
+    #[test_case(
+        Rule::UnescapedZeroWidthSpaceCharacter,
+        Path::new("invalid_characters.py")
+    )]
+    #[test_case(Rule::MagicValueComparison, Path::new("magic_value_comparison.py"))]
+    #[test_case(Rule::UselessImportAlias, Path::new("import_aliasing.py"))]
+    #[test_case(Rule::UselessImportAlias, Path::new("import_aliasing_2/__init__.py"))]
+    #[test_case(Rule::NonDecoratorClassmethod, Path::new("non_decorator_methods.py"))]
+    #[test_case(Rule::NonDecoratorStaticmethod, Path::new("non_decorator_methods.py"))]
+    fn rules(rule_code: Rule, path: &Path) -> Result<()> {
+        let snapshot = format!("{}_{}", rule_code.name(), path.to_string_lossy());
+        let diagnostics = test_path(
+            Path::new("pylint").join(path).as_path(),
+            &LinterSettings {
+                pylint: pylint::settings::Settings {
+                    allow_dunder_method_names: FxHashSet::from_iter([
+                        "__special_custom_magic__".to_string()
+                    ]),
+                    ..pylint::settings::Settings::default()
+                },
+                ..LinterSettings::for_rule(rule_code)
+            },
+        )?;
+        assert_diagnostics!(snapshot, diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn continue_in_finally() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("pylint/continue_in_finally.py"),
+            &LinterSettings::for_rule(Rule::ContinueInFinally)
+                .with_target_version(PythonVersion::PY37),
+        )?;
+        assert_diagnostics!(diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn continue_in_finally_python_38() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("pylint/continue_in_finally.py"),
+            &LinterSettings::for_rule(Rule::ContinueInFinally)
+                .with_target_version(PythonVersion::PY38),
+        )?;
+        assert!(diagnostics.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn allow_magic_value_types() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("pylint/magic_value_comparison.py"),
+            &LinterSettings {
+                pylint: pylint::settings::Settings {
+                    allow_magic_value_types: vec![pylint::settings::ConstantType::Int],
+                    ..pylint::settings::Settings::default()
+                },
+                ..LinterSettings::for_rule(Rule::MagicValueComparison)
+            },
+        )?;
+        assert_diagnostics!(diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn max_args() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("pylint/too_many_parameters_settings.py"),
+            &LinterSettings {
+                pylint: pylint::settings::Settings {
+                    max_args: 4,
+                    ..pylint::settings::Settings::default()
+                },
+                ..LinterSettings::for_rule(Rule::TooManyParameters)
+            },
+        )?;
+        assert_diagnostics!(diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn max_args_with_dummy_variables() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("pylint/too_many_parameters_settings.py"),
+            &LinterSettings {
+                dummy_variable_rgx: Regex::new(r"skip_.*").unwrap(),
+                ..LinterSettings::for_rule(Rule::TooManyParameters)
+            },
+        )?;
+        assert_diagnostics!(diagnostics);
+        Ok(())
+    }
+}

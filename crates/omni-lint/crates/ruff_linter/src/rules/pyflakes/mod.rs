@@ -1,0 +1,1069 @@
+//! Rules from [Pyflakes](https://pypi.org/project/pyflakes/).
+pub(crate) mod cformat;
+pub(crate) mod fixes;
+pub(crate) mod format;
+pub(crate) mod rules;
+pub mod settings;
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use anyhow::Result;
+    use regex::Regex;
+    use ruff_db::diagnostic::{Diagnostic, DummyFileResolver};
+    use ruff_python_parser::ParseOptions;
+    use rustc_hash::FxHashMap;
+    use test_case::test_case;
+
+    use ruff_python_ast::{PySourceType, PythonVersion};
+    use ruff_python_codegen::Stylist;
+    use ruff_python_index::Indexer;
+    use ruff_python_trivia::textwrap::dedent;
+
+    use crate::linter::check_path;
+    use crate::registry::{Linter, Rule};
+    use crate::rules::isort;
+    use crate::rules::pyflakes;
+    use crate::settings::types::PreviewMode;
+    use crate::settings::{LinterSettings, flags};
+    use crate::source_kind::SourceKind;
+    use crate::suppression::Suppressions;
+    use crate::test::{test_contents, test_path, test_snippet};
+    use crate::{
+        Applicability, Fix, Locator, assert_diagnostics, assert_diagnostics_diff, directives,
+    };
+
+    #[test_case(Rule::UnusedImport, Path::new("F401_0.py"))]
+    #[test_case(Rule::UnusedImport, Path::new("F401_15.py"))]
+    #[test_case(Rule::PercentFormatInvalidSyntax, Path::new("F50x.py"))]
+    #[test_case(Rule::PercentFormatExpectedMapping, Path::new("F50x.py"))]
+    #[test_case(Rule::PercentFormatExpectedSequence, Path::new("F50x.py"))]
+    #[test_case(Rule::PercentFormatUnusedNamedArguments, Path::new("F504.py"))]
+    #[test_case(Rule::PercentFormatUnusedNamedArguments, Path::new("F50x.py"))]
+    #[test_case(Rule::PercentFormatMissingArgument, Path::new("F504.py"))]
+    #[test_case(Rule::PercentFormatMissingArgument, Path::new("F50x.py"))]
+    #[test_case(Rule::PercentFormatMixedPositionalAndNamed, Path::new("F50x.py"))]
+    #[test_case(Rule::PercentFormatPositionalCountMismatch, Path::new("F50x.py"))]
+    #[test_case(Rule::PercentFormatStarRequiresSequence, Path::new("F50x.py"))]
+    #[test_case(Rule::PercentFormatUnsupportedFormatCharacter, Path::new("F50x.py"))]
+    #[test_case(Rule::UndefinedName, Path::new("F821_26.pyi"))]
+    #[test_case(Rule::UnusedVariable, Path::new("F841_0.py"))]
+    fn rules(rule_code: Rule, path: &Path) -> Result<()> {
+        let snapshot = format!("{}_{}", rule_code.name(), path.to_string_lossy());
+        let diagnostics = test_path(
+            Path::new("pyflakes").join(path).as_path(),
+            &LinterSettings::for_rule(rule_code),
+        )?;
+        assert_diagnostics!(snapshot, diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn f821_frozendict_py315_available() {
+        // frozendict is available starting in Python 3.15.
+        let diagnostics = test_snippet(
+            "frozendict",
+            &LinterSettings::for_rule(Rule::UndefinedName)
+                .with_target_version(ruff_python_ast::PythonVersion::PY315),
+        );
+        assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn f821_frozendict_pre_py315_undefined() {
+        // frozendict is not available before Python 3.15.
+        let diagnostics = test_snippet(
+            "frozendict",
+            &LinterSettings::for_rule(Rule::UndefinedName)
+                .with_target_version(ruff_python_ast::PythonVersion::PY314),
+        );
+        assert_diagnostics!(diagnostics);
+    }
+
+    #[test_case(Rule::UnusedImport, Path::new("__init__.py"))]
+    #[test_case(Rule::UnusedImport, Path::new("F401_24/__init__.py"))]
+    #[test_case(Rule::UnusedImport, Path::new("F401_25__all_nonempty/__init__.py"))]
+    #[test_case(Rule::UnusedImport, Path::new("F401_26__all_empty/__init__.py"))]
+    #[test_case(Rule::UnusedImport, Path::new("F401_27__all_mistyped/__init__.py"))]
+    #[test_case(Rule::UnusedImport, Path::new("F401_28__all_multiple/__init__.py"))]
+    #[test_case(Rule::UnusedImport, Path::new("F401_29__all_conditional/__init__.py"))]
+    #[test_case(Rule::UndefinedExport, Path::new("__init__.py"))]
+    fn preview_rules(rule_code: Rule, path: &Path) -> Result<()> {
+        let snapshot = format!("preview__{}_{}", rule_code.name(), path.to_string_lossy());
+        let diagnostics = test_path(
+            Path::new("pyflakes").join(path).as_path(),
+            &LinterSettings::for_rule(rule_code).with_preview_mode(),
+        )?;
+        assert_diagnostics!(snapshot, diagnostics);
+        Ok(())
+    }
+
+    #[test_case(
+        r"import submodule.a",
+        "f401_preview_first_party_submodule_no_dunder_all"
+    )]
+    #[test_case(
+        r"
+        import submodule.a
+        __all__ = ['FOO']
+        FOO = 42",
+        "f401_preview_first_party_submodule_dunder_all"
+    )]
+    // Regression test for https://github.com/astral-sh/ruff/issues/22221
+    #[test_case(
+        r"
+        import submodule.bar
+        import submodule.baz
+        __all__ = ['submodule']
+        FOO = 42",
+        "f401_preview_dunder_all_multiple_bindings"
+    )]
+    fn f401_preview_first_party_submodule(contents: &str, snapshot: &str) {
+        let diagnostics = test_contents(
+            &SourceKind::Python {
+                code: dedent(contents).to_string(),
+                is_stub: false,
+            },
+            Path::new("f401_preview_first_party_submodule/__init__.py"),
+            &LinterSettings {
+                preview: PreviewMode::Enabled,
+                isort: isort::settings::Settings {
+                    // This case specifically tests the scenario where
+                    // the unused import is a first-party submodule import;
+                    // use the isort settings to ensure that the `submodule.a` import
+                    // is recognised as first-party in the test:
+                    known_modules: isort::categorize::KnownModules::new(
+                        vec!["submodule".parse().unwrap()],
+                        vec![],
+                        vec![],
+                        vec![],
+                        FxHashMap::default(),
+                    ),
+                    ..isort::settings::Settings::default()
+                },
+                ..LinterSettings::for_rule(Rule::UnusedImport)
+            },
+        )
+        .0;
+        assert_diagnostics!(snapshot, diagnostics);
+    }
+
+    // Regression test for https://github.com/astral-sh/ruff/issues/12897
+    #[test_case(Rule::UnusedImport, Path::new("F401_33/__init__.py"))]
+    fn f401_preview_local_init_import(rule_code: Rule, path: &Path) -> Result<()> {
+        let snapshot = format!("preview__{}_{}", rule_code.name(), path.to_string_lossy());
+        let settings = LinterSettings {
+            preview: PreviewMode::Enabled,
+            isort: isort::settings::Settings {
+                // Like `f401_preview_first_party_submodule`, this test requires the input module to
+                // be first-party
+                known_modules: isort::categorize::KnownModules::new(
+                    vec!["F401_*".parse()?],
+                    vec![],
+                    vec![],
+                    vec![],
+                    FxHashMap::default(),
+                ),
+                ..isort::settings::Settings::default()
+            },
+            ..LinterSettings::for_rule(rule_code)
+        };
+        let diagnostics = test_path(Path::new("pyflakes").join(path).as_path(), &settings)?;
+        assert_diagnostics!(snapshot, diagnostics);
+        Ok(())
+    }
+
+    #[test_case(Rule::UnusedImport, Path::new("F401_24/__init__.py"))]
+    #[test_case(Rule::UnusedImport, Path::new("F401_25__all_nonempty/__init__.py"))]
+    #[test_case(Rule::UnusedImport, Path::new("F401_26__all_empty/__init__.py"))]
+    #[test_case(Rule::UnusedImport, Path::new("F401_27__all_mistyped/__init__.py"))]
+    #[test_case(Rule::UnusedImport, Path::new("F401_28__all_multiple/__init__.py"))]
+    #[test_case(Rule::UnusedImport, Path::new("F401_29__all_conditional/__init__.py"))]
+    fn f401_stable(rule_code: Rule, path: &Path) -> Result<()> {
+        let snapshot = format!("{}_stable_{}", rule_code.name(), path.to_string_lossy());
+        let diagnostics = test_path(
+            Path::new("pyflakes").join(path).as_path(),
+            &LinterSettings::for_rule(rule_code),
+        )?;
+        assert_diagnostics!(snapshot, diagnostics);
+        Ok(())
+    }
+
+    #[test_case(Rule::UnusedImport, Path::new("F401_24/__init__.py"))]
+    #[test_case(Rule::UnusedImport, Path::new("F401_25__all_nonempty/__init__.py"))]
+    #[test_case(Rule::UnusedImport, Path::new("F401_26__all_empty/__init__.py"))]
+    #[test_case(Rule::UnusedImport, Path::new("F401_27__all_mistyped/__init__.py"))]
+    #[test_case(Rule::UnusedImport, Path::new("F401_28__all_multiple/__init__.py"))]
+    #[test_case(Rule::UnusedImport, Path::new("F401_29__all_conditional/__init__.py"))]
+    fn f401_deprecated_option(rule_code: Rule, path: &Path) -> Result<()> {
+        let snapshot = format!(
+            "{}_deprecated_option_{}",
+            rule_code.name(),
+            path.to_string_lossy()
+        );
+        let diagnostics = test_path(
+            Path::new("pyflakes").join(path).as_path(),
+            &LinterSettings {
+                ignore_init_module_imports: false,
+                ..LinterSettings::for_rule(rule_code)
+            },
+        )?;
+        assert_diagnostics!(snapshot, diagnostics);
+        Ok(())
+    }
+
+    #[test_case(Rule::UnusedImport, Path::new("F401_35.py"))]
+    fn f401_allowed_unused_imports_top_level_module(rule_code: Rule, path: &Path) -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("pyflakes").join(path).as_path(),
+            &LinterSettings {
+                pyflakes: pyflakes::settings::Settings {
+                    allowed_unused_imports: vec!["hvplot".to_string()],
+                    ..pyflakes::settings::Settings::default()
+                },
+                ..LinterSettings::for_rule(rule_code)
+            },
+        )?;
+        assert_diagnostics!(diagnostics);
+        Ok(())
+    }
+
+    #[test_case(Rule::UnusedImport, Path::new("F401_0.py"))]
+    #[test_case(Rule::UnusedImport, Path::new("F401_15.py"))]
+    #[test_case(Rule::UnusedImport, Path::new("F401_35.py"))]
+    fn f401_preview_refined_submodule_handling_diffs(rule_code: Rule, path: &Path) -> Result<()> {
+        let snapshot = format!("preview_diff__{}", path.to_string_lossy());
+        assert_diagnostics_diff!(
+            snapshot,
+            Path::new("pyflakes").join(path).as_path(),
+            &LinterSettings::for_rule(rule_code),
+            &LinterSettings::for_rule(rule_code).with_preview_mode()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn f841_dummy_variable_rgx() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("pyflakes/F841_0.py"),
+            &LinterSettings {
+                dummy_variable_rgx: Regex::new(r"^z$").unwrap(),
+                ..LinterSettings::for_rule(Rule::UnusedVariable)
+            },
+        )?;
+        assert_diagnostics!(diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn init() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("pyflakes/__init__.py"),
+            &LinterSettings::for_rules(vec![
+                Rule::UndefinedName,
+                Rule::UndefinedExport,
+                Rule::UnusedImport,
+            ]),
+        )?;
+        assert_diagnostics!(diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn default_builtins() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("pyflakes/builtins.py"),
+            &LinterSettings::for_rules(vec![Rule::UndefinedName]),
+        )?;
+        assert_diagnostics!(diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn extra_builtins() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("pyflakes/builtins.py"),
+            &LinterSettings {
+                builtins: vec!["_".to_string()],
+                ..LinterSettings::for_rules(vec![Rule::UndefinedName])
+            },
+        )?;
+        assert_diagnostics!(diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn default_typing_modules() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("pyflakes/typing_modules.py"),
+            &LinterSettings::for_rules(vec![Rule::UndefinedName]),
+        )?;
+        assert_diagnostics!(diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn extra_typing_modules() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("pyflakes/typing_modules.py"),
+            &LinterSettings {
+                typing_modules: vec!["airflow.typing_compat".to_string()],
+                ..LinterSettings::for_rules(vec![Rule::UndefinedName])
+            },
+        )?;
+        assert_diagnostics!(diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn multi_statement_lines() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("pyflakes/multi_statement_lines.py"),
+            &LinterSettings::for_rule(Rule::UnusedImport),
+        )?;
+        assert_diagnostics!(diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn relative_typing_module() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("pyflakes/project/foo/bar.py"),
+            &LinterSettings {
+                typing_modules: vec!["foo.typical".to_string()],
+                ..LinterSettings::for_rule(Rule::UndefinedName)
+            },
+        )?;
+        assert_diagnostics!(diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn nested_relative_typing_module() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("pyflakes/project/foo/bop/baz.py"),
+            &LinterSettings {
+                typing_modules: vec!["foo.typical".to_string()],
+                ..LinterSettings::for_rule(Rule::UndefinedName)
+            },
+        )?;
+        assert_diagnostics!(diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn extend_generics() -> Result<()> {
+        let snapshot = "extend_immutable_calls".to_string();
+        let diagnostics = test_path(
+            Path::new("pyflakes/F401_15.py"),
+            &LinterSettings {
+                pyflakes: pyflakes::settings::Settings {
+                    extend_generics: vec!["django.db.models.ForeignKey".to_string()],
+                    ..pyflakes::settings::Settings::default()
+                },
+                ..LinterSettings::for_rule(Rule::UnusedImport)
+            },
+        )?;
+        assert_diagnostics!(snapshot, diagnostics);
+        Ok(())
+    }
+
+    /// A re-implementation of the Pyflakes test runner.
+    /// Note that all tests marked with `#[ignore]` should be considered TODOs.
+    #[track_caller]
+    fn flakes(contents: &str, expected: &[Rule]) {
+        let contents = dedent(contents);
+        let source_type = PySourceType::default();
+        let source_kind = SourceKind::Python {
+            code: contents.to_string(),
+            is_stub: source_type.is_stub(),
+        };
+        let settings = LinterSettings::for_rules(Linter::Pyflakes.rules());
+        let target_version = settings.unresolved_target_version;
+        let options =
+            ParseOptions::from(source_type).with_target_version(target_version.parser_version());
+        let parsed = ruff_python_parser::parse_unchecked(source_kind.source_code(), options)
+            .try_into_module()
+            .expect("PySourceType always parses into a module");
+        let locator = Locator::new(&contents);
+        let stylist = Stylist::from_tokens(parsed.tokens(), locator.contents());
+        let indexer = Indexer::from_tokens(parsed.tokens(), locator.contents());
+        let directives = directives::extract_directives(
+            parsed.tokens(),
+            directives::Flags::from_settings(&settings),
+            &locator,
+            &indexer,
+        );
+        let suppressions =
+            Suppressions::from_tokens(locator.contents(), parsed.tokens(), &indexer, &settings);
+        let mut messages = check_path(
+            Path::new("<filename>"),
+            None,
+            &locator,
+            &stylist,
+            &indexer,
+            &directives,
+            &settings,
+            flags::Noqa::Enabled,
+            &source_kind,
+            source_type,
+            &parsed,
+            target_version,
+            &suppressions,
+        );
+        messages.sort_by(|a, b| {
+            a.rendering_sort_key(&DummyFileResolver)
+                .cmp(&b.rendering_sort_key(&DummyFileResolver))
+        });
+        let actual = messages
+            .iter()
+            .filter(|msg| !msg.is_invalid_syntax())
+            .map(Diagnostic::name)
+            .collect::<Vec<_>>();
+        let expected: Vec<_> = expected.iter().map(|rule| rule.name().as_str()).collect();
+        assert_eq!(actual, expected);
+    }
+
+    /// See: <https://github.com/PyCQA/pyflakes/blob/04ecb0c324ef3b61124e2f80f9e1af6c3a4c7b26/pyflakes/test/test_undefined_names.py>
+    #[test]
+    fn undefined_exception_name() {
+        // Exception names can't be used after the except: block.
+        //
+        // The exc variable is unused inside the exception handler.
+        flakes(
+            r"
+        try:
+            raise ValueError('ve')
+        except ValueError as exc:
+            pass
+        exc
+        ",
+            &[Rule::UnusedVariable, Rule::UndefinedName],
+        );
+    }
+
+    #[test]
+    fn undefined_exception_name_obscuring_local_variable2() {
+        // Exception names are unbound after the `except:` block.
+        //
+        // Last line will raise UnboundLocalError.
+        // The exc variable is unused inside the exception handler.
+        flakes(
+            r"
+        try:
+            raise ValueError('ve')
+        except ValueError as exc:
+            pass
+        print(exc)
+        exc = 'Original value'
+        ",
+            &[Rule::UnusedVariable, Rule::UndefinedName],
+        );
+    }
+
+    #[test]
+    fn module_annotate_py314_available() {
+        // __annotate__ is available starting in Python 3.14.
+        let diagnostics = crate::test::test_snippet(
+            "__annotate__",
+            &crate::settings::LinterSettings {
+                unresolved_target_version: ruff_python_ast::PythonVersion::PY314.into(),
+                ..crate::settings::LinterSettings::for_rules(vec![
+                    crate::codes::Rule::UndefinedName,
+                ])
+            },
+        );
+        assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn module_annotate_pre_py314_undefined() {
+        // __annotate__ is not available before Python 3.14.
+        let diagnostics = crate::test::test_snippet(
+            "__annotate__",
+            &crate::settings::LinterSettings {
+                unresolved_target_version: ruff_python_ast::PythonVersion::PY313.into(),
+                ..crate::settings::LinterSettings::for_rules(vec![
+                    crate::codes::Rule::UndefinedName,
+                ])
+            },
+        );
+        assert_eq!(diagnostics.len(), 1);
+    }
+
+    #[test]
+    fn global_import_star() {
+        // Can't find undefined names with import *.
+        flakes(
+            "from fu import *; bar",
+            &[Rule::StarImport, Rule::PossiblyUndefinedNameWithStarImport],
+        );
+    }
+
+    #[test]
+    fn undefined_augmented_assignment() {
+        flakes(
+            r"
+            def f(seq):
+                a = 0
+                seq[a] += 1
+                seq[b] /= 2
+                c[0] *= 2
+                a -= 3
+                d += 4
+                e[any] = 5
+            ",
+            &[
+                Rule::UndefinedName,
+                Rule::UndefinedName,
+                Rule::UndefinedName,
+                Rule::UnusedVariable,
+                Rule::UndefinedName,
+            ],
+        );
+    }
+
+    /// See: <https://github.com/PyCQA/pyflakes/blob/04ecb0c324ef3b61124e2f80f9e1af6c3a4c7b26/pyflakes/test/test_imports.py>
+    #[test]
+    fn aliased_import() {
+        flakes(
+            "import fu as FU, bar as FU",
+            &[Rule::RedefinedWhileUnused, Rule::UnusedImport],
+        );
+        flakes(
+            "from moo import fu as FU, bar as FU",
+            &[Rule::RedefinedWhileUnused, Rule::UnusedImport],
+        );
+    }
+
+    #[test]
+    fn redefined_while_unused() {
+        flakes("import fu; fu = 3", &[Rule::RedefinedWhileUnused]);
+        flakes("import fu; fu, bar = 3", &[Rule::RedefinedWhileUnused]);
+        flakes("import fu; [fu, bar] = 3", &[Rule::RedefinedWhileUnused]);
+    }
+
+    #[test]
+    fn redefined_if() {
+        // Test that importing a module twice within an if
+        // block does raise a warning.
+        flakes(
+            r"
+        i = 2
+        if i==1:
+            import os
+            import os
+        os.path
+        ",
+            &[Rule::RedefinedWhileUnused],
+        );
+    }
+
+    #[test]
+    fn redefined_if_else() {
+        // Test that importing a module twice in if
+        // and else blocks does not raise a warning.
+        flakes(
+            r"
+        i = 2
+        if i==1:
+            import os
+        else:
+            import os
+        os.path
+        ",
+            &[],
+        );
+    }
+
+    #[test]
+    fn redefined_try() {
+        // Test that importing a module twice in a try block
+        // does raise a warning.
+        flakes(
+            r"
+        try:
+            import os
+            import os
+        except:
+            pass
+        os.path
+        ",
+            &[Rule::RedefinedWhileUnused],
+        );
+    }
+
+    #[test]
+    fn redefined_try_except() {
+        // Test that importing a module twice in a try
+        // and except block does not raise a warning.
+        flakes(
+            r"
+        try:
+            import os
+        except:
+            import os
+        os.path
+        ",
+            &[],
+        );
+    }
+
+    #[test]
+    fn redefined_try_nested() {
+        // Test that importing a module twice using a nested
+        // try/except and if blocks does not issue a warning.
+        flakes(
+            r"
+        try:
+            if True:
+                if True:
+                    import os
+        except:
+            import os
+        os.path
+        ",
+            &[],
+        );
+    }
+
+    #[test]
+    fn redefined_try_except_multi() {
+        flakes(
+            r"
+        try:
+            from aa import mixer
+        except AttributeError:
+            from bb import mixer
+        except RuntimeError:
+            from cc import mixer
+        except:
+            from dd import mixer
+        mixer(123)
+        ",
+            &[],
+        );
+    }
+
+    #[test]
+    fn redefined_try_else() {
+        flakes(
+            r"
+        try:
+            from aa import mixer
+        except ImportError:
+            pass
+        else:
+            from bb import mixer
+        mixer(123)
+        ",
+            &[Rule::RedefinedWhileUnused],
+        );
+    }
+
+    #[test]
+    fn redefined_try_except_else() {
+        flakes(
+            r"
+        try:
+            import funca
+        except ImportError:
+            from bb import funca
+            from bb import funcb
+        else:
+            from bbb import funcb
+        print(funca, funcb)
+        ",
+            &[],
+        );
+    }
+
+    #[test]
+    fn redefined_try_except_else_finally() {
+        flakes(
+            r"
+        try:
+            import b
+        except ImportError:
+            b = Ellipsis
+            from bb import a
+        else:
+            from aa import a
+        finally:
+            a = 42
+        print(a, b)
+        ",
+            &[],
+        );
+    }
+
+    #[test]
+    fn redefined_by_function() {
+        flakes(
+            r"
+        import fu
+        def fu():
+            pass
+        ",
+            &[Rule::RedefinedWhileUnused],
+        );
+    }
+
+    #[test]
+    fn redefined_in_nested_function() {
+        // Test that shadowing a global name with a nested function definition
+        // generates a warning.
+        flakes(
+            r"
+        import fu
+        def bar():
+            def baz():
+                def fu():
+                    pass
+        ",
+            &[Rule::UnusedImport, Rule::RedefinedWhileUnused],
+        );
+    }
+
+    #[test]
+    fn redefined_in_nested_function_twice() {
+        // Test that shadowing a global name with a nested function definition
+        // generates a warning.
+        flakes(
+            r"
+        import fu
+        def bar():
+            import fu
+            def baz():
+                def fu():
+                    pass
+        ",
+            &[
+                Rule::UnusedImport,
+                Rule::RedefinedWhileUnused,
+                Rule::UnusedImport,
+                Rule::RedefinedWhileUnused,
+            ],
+        );
+    }
+
+    #[test]
+    fn redefined_but_used_later() {
+        // Test that a global import which is redefined locally,
+        // but used later in another scope does not generate a warning.
+        flakes(
+            r"
+        import unittest, transport
+
+        class GetTransportTestCase(unittest.TestCase):
+            def test_get_transport(self):
+                transport = 'transport'
+                self.assertIsNotNone(transport)
+
+        class TestTransportMethodArgs(unittest.TestCase):
+            def test_send_defaults(self):
+                transport.Transport()",
+            &[],
+        );
+    }
+
+    #[test]
+    fn redefined_by_subclass() {
+        // If an imported name is redefined by a class statement which also uses
+        // that name in the bases list, no warning is emitted.
+        flakes(
+            r"
+        from fu import bar
+        class bar(bar):
+            pass
+        ",
+            &[],
+        );
+    }
+
+    #[test]
+    fn redefined_in_class() {
+        // Test that shadowing a global with a class attribute does not produce a
+        // warning.
+        flakes(
+            r"
+        import fu
+        class bar:
+            fu = 1
+        print(fu)
+        ",
+            &[],
+        );
+    }
+
+    #[test]
+    fn shadowed_by_parameter() {
+        flakes(
+            r"
+        import fu
+        def fun(fu):
+            print(fu)
+        ",
+            &[Rule::UnusedImport, Rule::RedefinedWhileUnused],
+        );
+    }
+
+    #[test]
+    fn redefined_by_except() {
+        flakes(
+            r"
+        import fu
+        try: pass
+        except Exception as fu: pass
+        ",
+            &[Rule::RedefinedWhileUnused, Rule::UnusedVariable],
+        );
+    }
+
+    #[test]
+    fn shadowed_by_lambda() {
+        flakes(
+            "import fu; lambda fu: fu",
+            &[Rule::UnusedImport, Rule::RedefinedWhileUnused],
+        );
+    }
+
+    #[test]
+    fn unused_in_nested_scope() {
+        flakes(
+            r"
+        def bar():
+            import fu
+        fu
+        ",
+            &[Rule::UnusedImport, Rule::UndefinedName],
+        );
+    }
+
+    #[test_case(PythonVersion::PY312, &[Rule::LateFutureImport]; "py312")]
+    #[test_case(PythonVersion::PY313, &[]; "py313")]
+    fn relative_future_import_position(target_version: PythonVersion, expected: &[Rule]) {
+        let diagnostics = test_snippet(
+            "
+            x = 5
+            from .__future__ import division
+            ",
+            &LinterSettings::for_rule(Rule::LateFutureImport).with_target_version(target_version),
+        );
+        assert_eq!(
+            diagnostics.iter().map(Diagnostic::name).collect::<Vec<_>>(),
+            expected
+                .iter()
+                .map(|rule| rule.name().as_str())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test_case(PythonVersion::PY312, &[Rule::FutureFeatureNotDefined]; "py312")]
+    #[test_case(PythonVersion::PY313, &[]; "py313")]
+    fn relative_future_import_feature(target_version: PythonVersion, expected: &[Rule]) {
+        let diagnostics = test_snippet(
+            "from .__future__ import unknown_feature",
+            &LinterSettings::for_rule(Rule::FutureFeatureNotDefined)
+                .with_target_version(target_version),
+        );
+        assert_eq!(
+            diagnostics.iter().map(Diagnostic::name).collect::<Vec<_>>(),
+            expected
+                .iter()
+                .map(|rule| rule.name().as_str())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn unused_relative_future_import_py313() {
+        let diagnostics = test_snippet(
+            "from .__future__ import annotations",
+            &LinterSettings::for_rule(Rule::UnusedImport).with_target_version(PythonVersion::PY313),
+        );
+        assert_eq!(
+            diagnostics
+                .iter()
+                .map(|diagnostic| (diagnostic.name(), diagnostic.fix().map(Fix::applicability)))
+                .collect::<Vec<_>>(),
+            [(
+                Rule::UnusedImport.name().as_str(),
+                Some(Applicability::Safe)
+            )]
+        );
+    }
+
+    #[test]
+    fn unused_relative_future_import_py312() {
+        let diagnostics = test_snippet(
+            "from .__future__ import annotations",
+            &LinterSettings::for_rule(Rule::UnusedImport).with_target_version(PythonVersion::PY312),
+        );
+        assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn ignored_in_function() {
+        // An C{__all__} definition does not suppress unused import warnings in a
+        // function scope.
+        flakes(
+            r#"
+        def foo():
+            import bar
+            __all__ = ["bar"]
+        "#,
+            &[Rule::UnusedImport, Rule::UnusedVariable],
+        );
+    }
+
+    #[test]
+    fn list_concatenation_assignment() {
+        // The C{__all__} variable is defined through list concatenation.
+        flakes(
+            r"
+        import sys
+        __all__ = ['a'] + ['b'] + ['c']
+        ",
+            &[
+                Rule::UnusedImport,
+                Rule::UndefinedExport,
+                Rule::UndefinedExport,
+                Rule::UndefinedExport,
+            ],
+        );
+    }
+
+    #[test]
+    fn tuple_concatenation_assignment() {
+        // The C{__all__} variable is defined through tuple concatenation.
+        flakes(
+            r"
+        import sys
+        __all__ = ('a',) + ('b',) + ('c',)
+        ",
+            &[
+                Rule::UnusedImport,
+                Rule::UndefinedExport,
+                Rule::UndefinedExport,
+                Rule::UndefinedExport,
+            ],
+        );
+    }
+
+    #[test]
+    fn import_star_exported() {
+        // Report undefined if import * is used
+        flakes(
+            r"
+        from math import *
+        __all__ = ['sin', 'cos']
+        csc(1)
+        ",
+            &[
+                Rule::StarImport,
+                Rule::PossiblyUndefinedNameWithStarImport,
+                Rule::PossiblyUndefinedNameWithStarImport,
+                Rule::PossiblyUndefinedNameWithStarImport,
+            ],
+        );
+    }
+
+    #[ignore]
+    #[test]
+    fn import_star_not_exported() {
+        // Report unused import when not needed to satisfy __all__.
+        flakes(
+            r"
+        from foolib import *
+        a = 1
+        __all__ = ['a']
+        ",
+            &[Rule::StarImport, Rule::UnusedImport],
+        );
+    }
+
+    #[test]
+    fn redefined_by_gen_exp() {
+        // Reusing a global name as the loop variable for a generator
+        // expression results in a redefinition warning.
+        flakes(
+            "import fu; (1 for fu in range(1))",
+            &[Rule::UnusedImport, Rule::RedefinedWhileUnused],
+        );
+    }
+
+    /// See: <https://github.com/PyCQA/pyflakes/blob/04ecb0c324ef3b61124e2f80f9e1af6c3a4c7b26/pyflakes/test/test_type_annotations.py>
+    #[test]
+    fn not_a_typing_overload() {
+        // regression test for @typing.overload detection bug in 2.1.0.
+        flakes(
+            r"
+            def foo(x):
+                return x
+
+            @foo
+            def bar():
+                pass
+
+            def bar():
+                pass
+        ",
+            &[Rule::RedefinedWhileUnused],
+        );
+    }
+
+    #[test]
+    fn variable_annotations() {
+        flakes(
+            r"
+        def f():
+            name: str = 'Bob'
+            age: int = 18
+            foo: not_a_real_type = None
+        ",
+            &[
+                Rule::UnusedVariable,
+                Rule::UnusedVariable,
+                Rule::UnusedVariable,
+                Rule::UndefinedName,
+            ],
+        );
+    }
+
+    // We err on the side of assuming strings are forward references.
+    #[ignore]
+    #[test]
+    fn literal_type_some_other_module() {
+        // err on the side of false-negatives for types named Literal.
+        flakes(
+            r"
+        from my_module import compat
+        from my_module.compat import Literal
+
+        def f(x: compat.Literal['some string']) -> None:
+            return None
+        def g(x: Literal['some string']) -> None:
+            return None
+        ",
+            &[],
+        );
+    }
+
+    // TODO(charlie): Support nested deferred string annotations.
+    #[ignore]
+    #[test]
+    fn deferred_twice_annotation() {
+        flakes(
+            r#"
+            from queue import Queue
+            from typing import Optional
+
+            def f() -> "Optional['Queue[str]']":
+                return None
+        "#,
+            &[],
+        );
+    }
+}

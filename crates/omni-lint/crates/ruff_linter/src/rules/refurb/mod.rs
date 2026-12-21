@@ -1,0 +1,51 @@
+//! Rules from [refurb](https://pypi.org/project/refurb/)/
+
+pub(crate) mod helpers;
+pub(crate) mod rules;
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use anyhow::Result;
+    use ruff_python_ast::PythonVersion;
+    use test_case::test_case;
+
+    use crate::registry::Rule;
+    use crate::test::test_path;
+    use crate::{assert_diagnostics, settings};
+
+    #[test_case(Rule::ManualPathWrite, Path::new("FURB103_0.py"))]
+    #[test_case(Rule::SlicedIntegerBaseConversion, Path::new("FURB116.py"))]
+    fn rules(rule_code: Rule, path: &Path) -> Result<()> {
+        let snapshot = format!("{}_{}", rule_code.name(), path.to_string_lossy());
+        let diagnostics = test_path(
+            Path::new("refurb").join(path).as_path(),
+            &settings::LinterSettings::for_rule(rule_code),
+        )?;
+        assert_diagnostics!(snapshot, diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn manual_path_write_python_39() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("refurb/FURB103_0.py"),
+            &settings::LinterSettings::for_rule(Rule::ManualPathWrite)
+                .with_target_version(PythonVersion::PY39),
+        )?;
+        assert_diagnostics!(diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn fstring_number_format_python_311() -> Result<()> {
+        let diagnostics = test_path(
+            Path::new("refurb/FURB116.py"),
+            &settings::LinterSettings::for_rule(Rule::SlicedIntegerBaseConversion)
+                .with_target_version(PythonVersion::PY311),
+        )?;
+        assert_diagnostics!(diagnostics);
+        Ok(())
+    }
+}

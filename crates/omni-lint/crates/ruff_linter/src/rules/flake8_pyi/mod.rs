@@ -1,0 +1,114 @@
+//! Rules from [flake8-pyi](https://pypi.org/project/flake8-pyi/).
+pub(crate) mod rules;
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use anyhow::Result;
+    use ruff_python_ast::PythonVersion;
+    use test_case::test_case;
+
+    use crate::registry::Rule;
+    use crate::rules::pep8_naming;
+    use crate::source_kind::SourceKind;
+    use crate::test::{test_contents, test_path};
+    use crate::{assert_diagnostics, settings};
+    #[test_case(
+        Rule::ComplexDefaultForUnannotatedParameterInStub,
+        Path::new("PYI014.py")
+    )]
+    #[test_case(Rule::AssignmentDefaultInStub, Path::new("PYI015.py"))]
+    #[test_case(Rule::AssignmentDefaultInStub, Path::new("PYI015.pyi"))]
+    #[test_case(Rule::BadExitAnnotation, Path::new("PYI036.py"))]
+    #[test_case(Rule::BadVersionInfoOrder, Path::new("PYI066.py"))]
+    #[test_case(Rule::DuplicateLiteralMember, Path::new("PYI062.py"))]
+    #[test_case(Rule::DuplicateLiteralMember, Path::new("PYI062.pyi"))]
+    #[test_case(Rule::DuplicateUnionMember, Path::new("PYI016.py"))]
+    #[test_case(Rule::DuplicateUnionMember, Path::new("PYI016.pyi"))]
+    #[test_case(Rule::EllipsisInNonEmptyClassBody, Path::new("PYI013.py"))]
+    #[test_case(Rule::IterMethodWithGeneratorReturnAnnotation, Path::new("PYI058.py"))]
+    #[test_case(Rule::GenericNotLastBaseClass, Path::new("PYI059.py"))]
+    #[test_case(Rule::IterMethodReturnIterable, Path::new("PYI045.py"))]
+    #[test_case(Rule::ParameterAnnotatedWithNoReturn, Path::new("PYI050.py"))]
+    #[test_case(Rule::NonSelfReturnType, Path::new("PYI034.py"))]
+    #[test_case(Rule::PassInStubClassBody, Path::new("PYI012.py"))]
+    #[test_case(Rule::QuotedAnnotationInStub, Path::new("PYI020.py"))]
+    #[test_case(Rule::Pep484StylePositionalOnlyParameter, Path::new("PYI063.py"))]
+    #[test_case(Rule::LiteralUnionWithSupertype, Path::new("PYI051.py"))]
+    #[test_case(Rule::StrOrReprDefinedInStub, Path::new("PYI029.py"))]
+    #[test_case(Rule::StringOrBytesTooLongInStub, Path::new("PYI053.py"))]
+    #[test_case(Rule::UnannotatedTypeAliasInStub, Path::new("PYI026.py"))]
+    #[test_case(Rule::UnannotatedTypeAliasInStub, Path::new("PYI026.pyi"))]
+    #[test_case(
+        Rule::ComplexDefaultForAnnotatedParameterInStub,
+        Path::new("PYI011.py")
+    )]
+    #[test_case(Rule::UnannotatedAssignmentInStub, Path::new("PYI052.py"))]
+    #[test_case(Rule::UnnecessaryLiteralUnion, Path::new("PYI030.py"))]
+    #[test_case(Rule::UnnecessaryTypeUnion, Path::new("PYI055.py"))]
+    #[test_case(Rule::UnrecognizedVersionInfoCheckInStub, Path::new("PYI003.py"))]
+    #[test_case(Rule::UnusedPrivateProtocol, Path::new("PYI046.py"))]
+    #[test_case(Rule::UnusedPrivateTypeAlias, Path::new("PYI047.py"))]
+    #[test_case(Rule::UnusedPrivateTypedDict, Path::new("PYI049.py"))]
+    #[test_case(Rule::RedundantNoneLiteral, Path::new("PYI061.py"))]
+    #[test_case(Rule::RedundantNoneLiteral, Path::new("PYI061.pyi"))]
+    fn rules(rule_code: Rule, path: &Path) -> Result<()> {
+        let snapshot = format!("{}_{}", rule_code.name(), path.to_string_lossy());
+        let diagnostics = test_path(
+            Path::new("flake8_pyi").join(path).as_path(),
+            &settings::LinterSettings::for_rule(rule_code),
+        )?;
+        assert_diagnostics!(snapshot, diagnostics);
+        Ok(())
+    }
+
+    #[test_case(Rule::CustomTypeVarForSelf, Path::new("PYI019_0.py"))]
+    fn custom_classmethod_rules(rule_code: Rule, path: &Path) -> Result<()> {
+        let snapshot = format!("{}_{}", rule_code.name(), path.to_string_lossy());
+        let diagnostics = test_path(
+            Path::new("flake8_pyi").join(path).as_path(),
+            &settings::LinterSettings {
+                pep8_naming: pep8_naming::settings::Settings {
+                    classmethod_decorators: vec!["foo_classmethod".to_string()],
+                    ..pep8_naming::settings::Settings::default()
+                },
+                ..settings::LinterSettings::for_rule(rule_code)
+            },
+        )?;
+        assert_diagnostics!(snapshot, diagnostics);
+        Ok(())
+    }
+
+    #[test_case(Rule::UnannotatedTypeAliasInStub, Path::new("PYI026.py"))]
+    #[test_case(Rule::UnannotatedTypeAliasInStub, Path::new("PYI026.pyi"))]
+    #[test_case(Rule::RedundantNoneLiteral, Path::new("PYI061.py"))]
+    #[test_case(Rule::RedundantNoneLiteral, Path::new("PYI061.pyi"))]
+    fn py38(rule_code: Rule, path: &Path) -> Result<()> {
+        let snapshot = format!("py38_{}_{}", rule_code.name(), path.to_string_lossy());
+        let diagnostics = test_path(
+            Path::new("flake8_pyi").join(path).as_path(),
+            &settings::LinterSettings::for_rule(rule_code).with_target_version(PythonVersion::PY38),
+        )?;
+        assert_diagnostics!(snapshot, diagnostics);
+        Ok(())
+    }
+
+    #[test]
+    fn pyi016_multiline_debug_fstring_mixed_newlines() {
+        let path = Path::new("<filename>.pyi");
+        let diagnostics = test_contents(
+            &SourceKind::Python {
+                code: "from typing import Literal\n\
+value: Literal[f\"\"\"{(\r\n1\r\n)=}\"\"\"] | Literal[f\"\"\"{(\n1\n)=}\"\"\"]\n"
+                    .to_string(),
+                is_stub: true,
+            },
+            path,
+            &settings::LinterSettings::for_rule(Rule::DuplicateUnionMember),
+        )
+        .0;
+
+        assert_eq!(diagnostics.len(), 1);
+    }
+}
