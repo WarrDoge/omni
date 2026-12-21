@@ -4,6 +4,22 @@ An all-in-one Rust toolchain for Python projects in a single binary, combining f
 
 All tool configuration lives centrally in `pyproject.toml`.
 
+## Install
+
+macOS / Linux:
+
+```sh
+curl -LsSf https://raw.githubusercontent.com/WarrDoge/omni/main/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/WarrDoge/omni/main/install.ps1 | iex
+```
+
+Pin a specific release or install directory with `OMNI_VERSION=v0.1.0` and `OMNI_INSTALL_DIR=/path/to/bin`.
+
 ## Top-Level Commands
 
 | Category | Commands |
