@@ -1,0 +1,30 @@
+[package]
+name = "omni"
+version = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+description = "Unified Python toolchain combining uv, ruff, ty, test runner, bundler, git hooks, and task runner."
+default-run = "omni"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+colored = { workspace = true }
+omni-bundle = { workspace = true }
+omni-hooks = { workspace = true }
+omni-lint = { workspace = true }
+omni-package = { workspace = true }
+omni-task = { workspace = true }
+omni-test = { workspace = true }
+omni-types = { workspace = true }
+uv-performance-memory-allocator = { workspace = true }
+wild = { workspace = true }
+
+[dev-dependencies]
+fs-err = { workspace = true }
+tempfile = { workspace = true }

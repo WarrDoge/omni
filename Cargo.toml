@@ -1,0 +1,113 @@
+[workspace]
+members = [
+    "crates/omni",
+    "crates/omni-bundle",
+    "crates/omni-config",
+    "crates/omni-hooks",
+    "crates/omni-task",
+    "crates/omni-test",
+]
+exclude = [
+    "crates/omni-lint",
+    "crates/omni-package",
+    "crates/omni-types",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+repository = "https://github.com/WarrDoge/omni"
+
+[workspace.dependencies]
+# Omni crates
+omni-bundle = { path = "crates/omni-bundle" }
+omni-config = { path = "crates/omni-config" }
+omni-hooks = { path = "crates/omni-hooks" }
+omni-lint = { path = "crates/omni-lint" }
+omni-package = { path = "crates/omni-package" }
+omni-task = { path = "crates/omni-task" }
+omni-test = { path = "crates/omni-test" }
+omni-types = { path = "crates/omni-types" }
+
+# Shared parser/AST and allocator internals from omni-lint / omni-package
+ruff_python_ast = { path = "crates/omni-lint/crates/ruff_python_ast" }
+ruff_python_parser = { path = "crates/omni-lint/crates/ruff_python_parser" }
+ruff_source_file = { path = "crates/omni-lint/crates/ruff_source_file" }
+uv-performance-memory-allocator = { path = "crates/omni-package/crates/uv-performance-memory-allocator" }
+
+# Shared third-party dependencies (aligned with vendored uv/ruff versions)
+anstream = { version = "1.0.0", default-features = false, features = ["auto", "wincon"] }
+anyhow = { version = "1.0.89", default-features = false, features = ["std"] }
+clap = { version = "4.5.20", default-features = false, features = ["derive", "env", "help", "std", "string", "suggestions", "usage", "wrap_help"] }
+colored = { version = "3.0.0", default-features = false }
+ctrlc = { version = "3.4.5", default-features = false }
+fs-err = { version = "3.2.2", default-features = false }
+globset = { version = "0.4.15", default-features = false }
+ignore = { version = "0.4.30", default-features = false }
+owo-colors = { version = "4.1.0", default-features = false, features = ["supports-colors"] }
+rayon = { version = "1.10.0", default-features = false }
+regex = { version = "1.13.0", default-features = false, features = ["std", "perf", "unicode"] }
+rustc-hash = { version = "2.1.0", default-features = false, features = ["std"] }
+serde = { version = "1.0.210", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1.0.128", default-features = false, features = ["std"] }
+sha2 = { version = "0.11.0", default-features = false }
+shlex = { version = "1.3.0", default-features = false, features = ["std"] }
+tempfile = { version = "3.14.0", default-features = false, features = ["getrandom"] }
+thiserror = { version = "2.0.0", default-features = false, features = ["std"] }
+toml = { version = "1.1.0", default-features = false, features = ["display", "parse", "serde", "std"] }
+tracing = { version = "0.1.41", default-features = false, features = ["std"] }
+walkdir = { version = "2.5.0", default-features = false }
+wild = { version = "2", default-features = false }
+zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -2 }
+# Allowed pedantic lints (matching uv and ruff)
+assert_is_empty = "allow"
+char_lit_as_u8 = "allow"
+collapsible_else_if = "allow"
+collapsible_if = "allow"
+if_not_else = "allow"
+implicit_hasher = "allow"
+large_stack_arrays = "allow"
+map_unwrap_or = "allow"
+match_same_arms = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+similar_names = "allow"
+struct_excessive_bools = "allow"
+too_many_arguments = "allow"
+too_many_lines = "allow"
+used_underscore_binding = "allow"
+# Disallowed restriction lints (matching uv and ruff)
+dbg_macro = "warn"
+empty_drop = "warn"
+empty_structs_with_brackets = "warn"
+exit = "warn"
+get_unwrap = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+rc_buffer = "warn"
+rc_mutex = "warn"
+redundant_clone = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+use_self = "warn"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+lto = "off"
+
+[profile.release]
+lto = "thin"
+codegen-units = 16
+strip = "symbols"
