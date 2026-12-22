@@ -350,29 +350,26 @@ fn parse_python_request(raw: &str) -> Option<ParsedPythonRequest> {
         return None;
     }
 
-    let (implementation, version_part) = match trimmed.rsplit_once('@') {
-        Some((lhs, rhs)) => {
-            let imp = normalize_implementation(lhs)?;
-            (Some(imp), rhs)
-        }
-        None => {
-            let lower = trimmed.to_ascii_lowercase();
-            let mut found = None;
-            for prefix in ["cpython", "pypy", "graalpy", "pyodide", "python"] {
-                if let Some(rest) = lower.strip_prefix(prefix) {
-                    let orig_rest = &trimmed[trimmed.len() - rest.len()..];
-                    let orig_rest = orig_rest.trim_start_matches('-');
-                    let imp = if prefix == "python" {
-                        None
-                    } else {
-                        Some(prefix.to_string())
-                    };
-                    found = Some((imp, orig_rest));
-                    break;
-                }
+    let (implementation, version_part) = if let Some((lhs, rhs)) = trimmed.rsplit_once('@') {
+        let imp = normalize_implementation(lhs)?;
+        (Some(imp), rhs)
+    } else {
+        let lower = trimmed.to_ascii_lowercase();
+        let mut found = None;
+        for prefix in ["cpython", "pypy", "graalpy", "pyodide", "python"] {
+            if let Some(rest) = lower.strip_prefix(prefix) {
+                let orig_rest = &trimmed[trimmed.len() - rest.len()..];
+                let orig_rest = orig_rest.trim_start_matches('-');
+                let imp = if prefix == "python" {
+                    None
+                } else {
+                    Some(prefix.to_string())
+                };
+                found = Some((imp, orig_rest));
+                break;
             }
-            found.unwrap_or((None, trimmed))
         }
+        found.unwrap_or((None, trimmed))
     };
 
     // Strip trailing target-triple segments (e.g. `3.12.8-linux-x86_64-gnu` -> `3.12.8`).
