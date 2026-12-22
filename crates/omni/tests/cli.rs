@@ -428,33 +428,33 @@ fn python_version_from_pyproject_across_omni_tools() {
 
     fs_err::write(
         lint_dir.join("pyproject.toml"),
-        "[project]\nname = \"lint-ver\"\nversion = \"0.1.0\"\nrequires-python = \">=3.9\"\n\n[tool.omni]\npython-version = \"3.9\"\n\n[tool.omni.ruff.lint]\nselect = [\"UP007\"]\n",
+        "[project]\nname = \"lint-ver\"\nversion = \"0.1.0\"\nrequires-python = \">=3.9\"\n\n[tool.omni]\npython-version = \"3.9\"\n\n[tool.omni.ruff.lint]\nselect = [\"UP045\"]\n",
     )
     .expect("write lint py39");
-    let lint_39 = run_omni(&lint_dir, &["lint", "sample.py"]);
+    let lint_39 = run_omni(&lint_dir, &["lint", "--no-cache", "sample.py"]);
     assert!(
         lint_39.status.success(),
-        "expected UP007 to pass for python-version=3.9:\n{}",
+        "expected UP045 to pass for python-version=3.9:\n{}",
         String::from_utf8_lossy(&lint_39.stdout)
     );
 
     fs_err::write(
         lint_dir.join("pyproject.toml"),
-        "[project]\nname = \"lint-ver\"\nversion = \"0.1.0\"\nrequires-python = \">=3.9\"\n\n[tool.omni]\npython-version = \"3.12\"\n\n[tool.omni.ruff.lint]\nselect = [\"UP007\"]\n",
+        "[project]\nname = \"lint-ver\"\nversion = \"0.1.0\"\nrequires-python = \">=3.9\"\n\n[tool.omni]\npython-version = \"3.12\"\n\n[tool.omni.ruff.lint]\nselect = [\"UP045\"]\n",
     )
     .expect("write lint py312");
-    let lint_312 = run_omni(&lint_dir, &["lint", "sample.py"]);
+    let lint_312 = run_omni(&lint_dir, &["lint", "--no-cache", "sample.py"]);
     assert!(
         !lint_312.status.success(),
-        "expected UP007 to flag Optional[int] for python-version=3.12"
+        "expected UP045 to flag Optional[int] for python-version=3.12"
     );
 
     fs_err::write(
         lint_dir.join("pyproject.toml"),
-        "[project]\nname = \"lint-ver\"\nversion = \"0.1.0\"\nrequires-python = \">=3.9\"\n\n[tool.omni]\npython-version = \"3.12\"\n\n[tool.omni.ruff]\ntarget-version = \"py39\"\n\n[tool.omni.ruff.lint]\nselect = [\"UP007\"]\n",
+        "[project]\nname = \"lint-ver\"\nversion = \"0.1.0\"\nrequires-python = \">=3.9\"\n\n[tool.omni]\npython-version = \"3.12\"\n\n[tool.omni.ruff]\ntarget-version = \"py39\"\n\n[tool.omni.ruff.lint]\nselect = [\"UP045\"]\n",
     )
     .expect("write lint explicit override");
-    let lint_override = run_omni(&lint_dir, &["lint", "sample.py"]);
+    let lint_override = run_omni(&lint_dir, &["lint", "--no-cache", "sample.py"]);
     assert!(
         lint_override.status.success(),
         "expected explicit [tool.omni.ruff].target-version to override [tool.omni].python-version"
