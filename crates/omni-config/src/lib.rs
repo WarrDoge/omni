@@ -398,17 +398,10 @@ fn parse_python_request(raw: &str) -> Option<ParsedPythonRequest> {
         }
         None => None,
     };
-    let patch = match parts.next() {
-        Some(part) => {
-            let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
-            if digits.is_empty() {
-                None
-            } else {
-                digits.parse().ok()
-            }
-        }
-        None => None,
-    };
+    let patch = parts.next().and_then(|part| {
+        let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    });
 
     Some(ParsedPythonRequest {
         implementation,

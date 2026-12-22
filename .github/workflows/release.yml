@@ -23,7 +23,9 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain
-        run: rustup show active-toolchain
+        run: |
+          rustup show active-toolchain
+          rustup component add clippy
 
       - name: Run workspace tests
         run: cargo test --workspace --locked
