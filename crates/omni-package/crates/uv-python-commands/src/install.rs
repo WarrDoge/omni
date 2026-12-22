@@ -233,7 +233,7 @@ impl uv_errors::Hinted for InvalidUpgradeRequestError {
     fn hints(&self) -> Hints<'_> {
         if self.from_version_file {
             Hints::from(
-                "The version request came from a `.python-version` file; change the patch version in the file to upgrade instead",
+                "The version request came from `pyproject.toml` or `.python-version`; update the pinned patch version there to upgrade instead",
             )
         } else {
             Hints::none()

@@ -176,8 +176,9 @@ pub fn run(args: TestArgs) -> Result<ExitCode> {
         return Ok(ExitCode::from(5));
     }
 
-    let python = find_python(&project_root, args.python.as_deref())
-        .context("Could not find a Python interpreter (checked .venv, VIRTUAL_ENV, and PATH)")?;
+    let python = find_python(&project_root, args.python.as_deref()).context(
+        "Could not find a Python interpreter (checked .venv, VIRTUAL_ENV, pyproject.toml, and PATH)",
+    )?;
 
     let workers = resolve_workers(args.workers.as_deref(), config.workers.as_ref());
     let maxfail = if args.exitfirst || config.fail_fast {

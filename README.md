@@ -43,6 +43,11 @@ requires-python = ">=3.12"
 [project.scripts]
 my-app = "my_app.cli:main"
 
+[tool.omni]
+# Pin the project Python interpreter version (string or list, e.g. ["3.12", "3.13"]).
+# Preferred over `.python-version`; `omni init` and `omni python pin` write here.
+python-version = "3.12"
+
 [tool.omni.uv]
 # Also supports [tool.uv]
 

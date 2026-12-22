@@ -127,12 +127,13 @@ impl ProjectMetadata {
             ConfigurationSource::Pyproject
         };
         let project = pyproject.project.clone();
-        let mut metadata = Self::from_options(
-            pyproject.into_ty().unwrap_or_default(),
-            root,
-            project.as_ref(),
-            &FallibleStrategy,
-        )?;
+        let omni_python_version = pyproject.omni_python_version().cloned();
+        let mut options = pyproject.into_ty().unwrap_or_default();
+        if let Some(omni_python_version) = omni_python_version.as_ref() {
+            options.apply_omni_python_version(omni_python_version);
+        }
+        let mut metadata =
+            Self::from_options(options, root, project.as_ref(), &FallibleStrategy)?;
         metadata.configuration_source = configuration_source;
         Ok(metadata)
     }

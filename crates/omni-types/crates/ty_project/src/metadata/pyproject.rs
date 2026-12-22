@@ -37,6 +37,13 @@ impl PyProject {
                 .or(tool.ty)
         })
     }
+
+    pub(crate) fn omni_python_version(&self) -> Option<&RangedValue<OmniPythonVersion>> {
+        self.tool
+            .as_ref()
+            .and_then(|tool| tool.omni.as_ref())
+            .and_then(|omni| omni.python_version.as_ref())
+    }
 }
 
 #[derive(Error, Debug)]
@@ -207,11 +214,65 @@ impl fmt::Display for ResolveRequiresPythonError {
 
 impl std::error::Error for ResolveRequiresPythonError {}
 
+pub(super) fn resolve_omni_python_version(
+    omni_version: &RangedValue<OmniPythonVersion>,
+) -> Option<RangedValue<SupportedPythonVersion>> {
+    let raw = omni_version.first()?.trim();
+    if raw.is_empty() || raw.contains('/') || raw.contains('\\') {
+        return None;
+    }
+
+    let version_part = match raw.rsplit_once('@') {
+        Some((_, rhs)) => rhs,
+        None => {
+            let lower = raw.to_ascii_lowercase();
+            let stripped = ["cpython", "pypy", "graalpy", "pyodide", "python"]
+                .into_iter()
+                .find_map(|prefix| {
+                    lower
+                        .strip_prefix(prefix)
+                        .map(|rest| &raw[raw.len() - rest.len()..])
+                })
+                .unwrap_or(raw);
+            stripped.trim_start_matches('-')
+        }
+    };
+
+    let mut parts = version_part.split('.');
+    let major: u8 = parts.next()?.parse().ok()?;
+    let minor_raw = parts.next()?;
+    let minor_digits: String = minor_raw.chars().take_while(char::is_ascii_digit).collect();
+    if minor_digits.is_empty() {
+        return None;
+    }
+    let minor: u8 = minor_digits.parse().ok()?;
+
+    let supported = SupportedPythonVersion::try_from(PythonVersion::from((major, minor))).ok()?;
+    Some(omni_version.clone().map_value(|_| supported))
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq, get_size2::GetSize)]
+#[serde(untagged)]
+pub enum OmniPythonVersion {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+impl OmniPythonVersion {
+    pub(crate) fn first(&self) -> Option<&str> {
+        match self {
+            Self::Single(value) => Some(value.as_str()),
+            Self::Multiple(values) => values.first().map(String::as_str),
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq, get_size2::GetSize)]
 #[serde(rename_all = "kebab-case")]
 pub struct OmniTool {
     pub check: Option<Options>,
     pub ty: Option<Options>,
+    pub python_version: Option<RangedValue<OmniPythonVersion>>,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq, get_size2::GetSize)]

@@ -29,6 +29,7 @@ use uv_normalize::PackageName;
 use uv_pep440::Version;
 use uv_project_edit::{DependencyTarget, PyProjectTomlMut};
 use uv_python_discovery::ConfigDiscovery;
+use uv_python_discovery::PYPROJECT_FILENAME;
 use uv_python_discovery::PythonDownloadReporter;
 use uv_python_discovery::PythonInstallation;
 use uv_python_discovery::PythonVersionFile;
@@ -530,7 +531,7 @@ async fn init_project(
                 workspace.install_path().simplified_display().cyan()
             )?;
         }
-        // Write .python-version if it doesn't exist in the workspace or if the version differs
+        // Write `[tool.omni].python-version` to `pyproject.toml` if not already pinned in workspace
         if let Some(python_request) = python_pin {
             if PythonVersionFile::discover(path, &VersionFileDiscoveryOptions::default())
                 .await?
@@ -543,14 +544,14 @@ async fn init_project(
                         })
                 })
             {
-                PythonVersionFile::new(path.join(".python-version"))
+                PythonVersionFile::new(path.join(PYPROJECT_FILENAME))
                     .with_versions(vec![python_request.clone()])
                     .write()
                     .await?;
             }
         }
     } else {
-        // Write .python-version if it doesn't exist in the project directory.
+        // Write `[tool.omni].python-version` to `pyproject.toml` if not already pinned in project dir.
         if let Some(python_request) = python_pin {
             if PythonVersionFile::discover(path, &VersionFileDiscoveryOptions::default())
                 .await?
@@ -558,7 +559,7 @@ async fn init_project(
                 .as_ref()
                 .is_none_or(|file| file.path().parent().is_none_or(|parent| parent != path))
             {
-                PythonVersionFile::new(path.join(".python-version"))
+                PythonVersionFile::new(path.join(PYPROJECT_FILENAME))
                     .with_versions(vec![python_request.clone()])
                     .write()
                     .await?;

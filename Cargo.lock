@@ -3067,7 +3067,7 @@ dependencies = [
 
 [[package]]
 name = "omni"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3087,7 +3087,7 @@ dependencies = [
 
 [[package]]
 name = "omni-bundle"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3105,7 +3105,7 @@ dependencies = [
 
 [[package]]
 name = "omni-config"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fs-err",
  "serde",
@@ -3116,7 +3116,7 @@ dependencies = [
 
 [[package]]
 name = "omni-hooks"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3152,7 +3152,7 @@ dependencies = [
 
 [[package]]
 name = "omni-task"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3167,7 +3167,7 @@ dependencies = [
 
 [[package]]
 name = "omni-test"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -8295,6 +8295,7 @@ dependencies = [
  "same-file",
  "thiserror 2.0.21",
  "tokio",
+ "toml_edit",
  "tracing",
  "uv-cache",
  "uv-cache-key",

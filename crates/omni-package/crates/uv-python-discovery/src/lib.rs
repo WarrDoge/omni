@@ -16,8 +16,8 @@ pub use discovery::{Error as DiscoveryError, PythonNotFound, find_all_python_ins
 pub use installation::{PythonInstallation, find_environment};
 pub use version_files::{
     ConfigDiscovery, DiscoveryOptions as VersionFileDiscoveryOptions,
-    FilePreference as VersionFilePreference, PYTHON_VERSION_FILENAME, PYTHON_VERSIONS_FILENAME,
-    PythonVersionFile,
+    FilePreference as VersionFilePreference, PYPROJECT_FILENAME, PYTHON_VERSION_FILENAME,
+    PYTHON_VERSIONS_FILENAME, PythonVersionFile,
 };
 
 mod discovery;

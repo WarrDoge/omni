@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result};
-use omni_config::{find_venv, prepend_to_path, venv_bin_dir};
+use omni_config::{find_python, find_venv, prepend_to_path, venv_bin_dir};
 use owo_colors::OwoColorize;
 use rayon::prelude::*;
 use regex::Regex;
@@ -256,11 +256,15 @@ fn run_command_hook(
         }
     }
 
-    if hook.effective_language() == HookLanguage::Python
-        && let Some(venv) = find_venv(repo_root)
-    {
-        cmd.env("VIRTUAL_ENV", &venv);
-        cmd.env("PATH", prepend_to_path(&venv_bin_dir(&venv)));
+    if hook.effective_language() == HookLanguage::Python {
+        if let Some(venv) = find_venv(repo_root) {
+            cmd.env("VIRTUAL_ENV", &venv);
+            cmd.env("PATH", prepend_to_path(&venv_bin_dir(&venv)));
+        } else if let Some(python) = find_python(repo_root, None)
+            && let Some(bin_dir) = python.parent()
+        {
+            cmd.env("PATH", prepend_to_path(bin_dir));
+        }
     }
 
     for (key, value) in &hook.env {

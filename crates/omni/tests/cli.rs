@@ -253,3 +253,318 @@ pipeline = ["hello"]
     let help_task = run_omni(root, &["help", "task", "pipeline", "--"]);
     assert!(!help_task.status.success());
 }
+
+#[test]
+fn python_version_from_pyproject_across_omni_tools() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let isolated_config = temp.path().join("xdg-config");
+    fs_err::create_dir_all(&isolated_config).expect("mkdir xdg-config");
+
+    // 1. `omni init` pins `[tool.omni].python-version` inside `pyproject.toml` (no `.python-version`).
+    let init_dir = temp.path().join("inited");
+    fs_err::create_dir_all(&init_dir).expect("mkdir init_dir");
+    let init_out = Command::new(omni_bin())
+        .args(["init", "--no-readme", "--vcs", "none"])
+        .env("UV_PYTHON_DOWNLOADS", "never")
+        .env("XDG_CONFIG_HOME", &isolated_config)
+        .current_dir(&init_dir)
+        .output()
+        .expect("spawn omni init");
+    assert!(
+        init_out.status.success(),
+        "omni init failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&init_out.stdout),
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+    assert!(
+        !init_dir.join(".python-version").exists(),
+        "omni init should write pin to pyproject.toml instead of creating .python-version"
+    );
+    let init_pyproject = fs_err::read_to_string(init_dir.join("pyproject.toml")).expect("read init pyproject");
+    assert!(
+        init_pyproject.contains("[tool.omni]") && init_pyproject.contains("python-version = "),
+        "expected `[tool.omni].python-version` in init pyproject.toml:\n{init_pyproject}"
+    );
+
+    // 2. `omni python pin` reads `.python-version` fallback, prefers & writes `pyproject.toml`,
+    //    and `--rm` removes only the key without deleting `pyproject.toml`.
+    let pin_dir = temp.path().join("pin-demo");
+    fs_err::create_dir_all(&pin_dir).expect("mkdir pin_dir");
+    fs_err::write(
+        pin_dir.join("pyproject.toml"),
+        "# keep this comment\n[project]\nname = \"pin-demo\"\nversion = \"0.1.0\"\nrequires-python = \">=3.9\"\n\n[tool.omni.ruff]\nline-length = 100\n",
+    )
+    .expect("write pin pyproject");
+    fs_err::write(pin_dir.join(".python-version"), "3.10\n").expect("write fallback .python-version");
+
+    let pin_read_fallback = Command::new(omni_bin())
+        .args(["python", "pin"])
+        .env("UV_PYTHON_DOWNLOADS", "never")
+        .env("XDG_CONFIG_HOME", &isolated_config)
+        .current_dir(&pin_dir)
+        .output()
+        .expect("omni python pin");
+    assert!(
+        pin_read_fallback.status.success(),
+        "omni python pin (fallback) failed: {}",
+        String::from_utf8_lossy(&pin_read_fallback.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&pin_read_fallback.stdout).trim(),
+        "3.10"
+    );
+
+    let pin_set = Command::new(omni_bin())
+        .args(["python", "pin", "3.12"])
+        .env("UV_PYTHON_DOWNLOADS", "never")
+        .env("XDG_CONFIG_HOME", &isolated_config)
+        .current_dir(&pin_dir)
+        .output()
+        .expect("omni python pin 3.12");
+    assert!(
+        pin_set.status.success(),
+        "omni python pin 3.12 failed: {}",
+        String::from_utf8_lossy(&pin_set.stderr)
+    );
+    let pinned_toml = fs_err::read_to_string(pin_dir.join("pyproject.toml")).expect("read pinned");
+    assert!(pinned_toml.contains("# keep this comment"));
+    assert!(pinned_toml.contains("line-length = 100"));
+    assert!(pinned_toml.contains("python-version = \"3.12\""));
+
+    let pin_read_pyproject = Command::new(omni_bin())
+        .args(["python", "pin"])
+        .env("UV_PYTHON_DOWNLOADS", "never")
+        .env("XDG_CONFIG_HOME", &isolated_config)
+        .current_dir(&pin_dir)
+        .output()
+        .expect("omni python pin (pyproject)");
+    assert!(pin_read_pyproject.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&pin_read_pyproject.stdout).trim(),
+        "3.12"
+    );
+
+    let pin_rm = Command::new(omni_bin())
+        .args(["python", "pin", "--rm"])
+        .env("UV_PYTHON_DOWNLOADS", "never")
+        .env("XDG_CONFIG_HOME", &isolated_config)
+        .current_dir(&pin_dir)
+        .output()
+        .expect("omni python pin --rm");
+    assert!(
+        pin_rm.status.success(),
+        "omni python pin --rm failed: {}",
+        String::from_utf8_lossy(&pin_rm.stderr)
+    );
+    assert!(pin_dir.join("pyproject.toml").is_file());
+    let after_rm = fs_err::read_to_string(pin_dir.join("pyproject.toml")).expect("read after rm");
+    assert!(after_rm.contains("# keep this comment"));
+    assert!(after_rm.contains("line-length = 100"));
+    assert!(!after_rm.contains("python-version"));
+
+    // Falls back to `.python-version` again after removing from `pyproject.toml`.
+    let pin_read_after_rm = Command::new(omni_bin())
+        .args(["python", "pin"])
+        .env("UV_PYTHON_DOWNLOADS", "never")
+        .env("XDG_CONFIG_HOME", &isolated_config)
+        .current_dir(&pin_dir)
+        .output()
+        .expect("omni python pin after rm");
+    assert!(pin_read_after_rm.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&pin_read_after_rm.stdout).trim(),
+        "3.10"
+    );
+
+    // 3. `omni python find` resolves `[tool.omni].python-version` and warns referencing `pyproject.toml` on mismatch.
+    let host_python_out = Command::new(omni_bin())
+        .args(["python", "find", "--no-project"])
+        .env("UV_PYTHON_DOWNLOADS", "never")
+        .env("XDG_CONFIG_HOME", &isolated_config)
+        .current_dir(temp.path())
+        .output()
+        .expect("omni python find host");
+    assert!(host_python_out.status.success());
+    let host_python = String::from_utf8_lossy(&host_python_out.stdout)
+        .trim()
+        .to_string();
+    let escaped_host_python = host_python.replace('\\', "\\\\");
+
+    let find_dir = temp.path().join("find-demo");
+    fs_err::create_dir_all(&find_dir).expect("mkdir find_dir");
+    fs_err::write(
+        find_dir.join("pyproject.toml"),
+        format!(
+            "[project]\nname = \"find-demo\"\nversion = \"0.1.0\"\nrequires-python = \">=3.99\"\n\n[tool.omni]\npython-version = \"{escaped_host_python}\"\n"
+        ),
+    )
+    .expect("write find pyproject");
+    let find_mismatch = Command::new(omni_bin())
+        .args(["python", "find"])
+        .env("UV_PYTHON_DOWNLOADS", "never")
+        .env("XDG_CONFIG_HOME", &isolated_config)
+        .current_dir(&find_dir)
+        .output()
+        .expect("omni python find mismatch");
+    assert!(
+        find_mismatch.status.success(),
+        "omni python find should warn and succeed on mismatch:\nstderr: {}",
+        String::from_utf8_lossy(&find_mismatch.stderr)
+    );
+    let mismatch_stderr = String::from_utf8_lossy(&find_mismatch.stderr);
+    assert!(
+        mismatch_stderr.contains("pyproject.toml") && mismatch_stderr.contains("omni python pin"),
+        "expected mismatch warning to mention pyproject.toml and omni python pin:\n{mismatch_stderr}"
+    );
+
+    // 4. `omni lint` uses `[tool.omni].python-version` as fallback target-version (overridden by `[tool.omni.ruff]`).
+    let lint_dir = temp.path().join("lint-ver");
+    fs_err::create_dir_all(&lint_dir).expect("mkdir lint_dir");
+    fs_err::write(
+        lint_dir.join("sample.py"),
+        "from typing import Optional\n\nx: Optional[int] = None\n",
+    )
+    .expect("write sample.py");
+
+    fs_err::write(
+        lint_dir.join("pyproject.toml"),
+        "[project]\nname = \"lint-ver\"\nversion = \"0.1.0\"\nrequires-python = \">=3.9\"\n\n[tool.omni]\npython-version = \"3.9\"\n\n[tool.omni.ruff.lint]\nselect = [\"UP007\"]\n",
+    )
+    .expect("write lint py39");
+    let lint_39 = run_omni(&lint_dir, &["lint", "sample.py"]);
+    assert!(
+        lint_39.status.success(),
+        "expected UP007 to pass for python-version=3.9:\n{}",
+        String::from_utf8_lossy(&lint_39.stdout)
+    );
+
+    fs_err::write(
+        lint_dir.join("pyproject.toml"),
+        "[project]\nname = \"lint-ver\"\nversion = \"0.1.0\"\nrequires-python = \">=3.9\"\n\n[tool.omni]\npython-version = \"3.12\"\n\n[tool.omni.ruff.lint]\nselect = [\"UP007\"]\n",
+    )
+    .expect("write lint py312");
+    let lint_312 = run_omni(&lint_dir, &["lint", "sample.py"]);
+    assert!(
+        !lint_312.status.success(),
+        "expected UP007 to flag Optional[int] for python-version=3.12"
+    );
+
+    fs_err::write(
+        lint_dir.join("pyproject.toml"),
+        "[project]\nname = \"lint-ver\"\nversion = \"0.1.0\"\nrequires-python = \">=3.9\"\n\n[tool.omni]\npython-version = \"3.12\"\n\n[tool.omni.ruff]\ntarget-version = \"py39\"\n\n[tool.omni.ruff.lint]\nselect = [\"UP007\"]\n",
+    )
+    .expect("write lint explicit override");
+    let lint_override = run_omni(&lint_dir, &["lint", "sample.py"]);
+    assert!(
+        lint_override.status.success(),
+        "expected explicit [tool.omni.ruff].target-version to override [tool.omni].python-version"
+    );
+
+    // 5. `omni check` uses `[tool.omni].python-version` as fallback python-version (overridden by `[tool.omni.check.environment]`).
+    let check_dir = temp.path().join("check-ver");
+    fs_err::create_dir_all(&check_dir).expect("mkdir check_dir");
+    fs_err::write(
+        check_dir.join("sample.py"),
+        // `sys.last_exc` was added in Python 3.12.
+        "import sys\n\n_ = sys.last_exc\n",
+    )
+    .expect("write check sample.py");
+
+    fs_err::write(
+        check_dir.join("pyproject.toml"),
+        "[project]\nname = \"check-ver\"\nversion = \"0.1.0\"\nrequires-python = \">=3.10\"\n\n[tool.omni]\npython-version = \"3.11\"\n",
+    )
+    .expect("write check py311");
+    let check_311 = run_omni(&check_dir, &["check", "sample.py"]);
+    assert!(
+        !check_311.status.success(),
+        "expected check to reject sys.last_exc when python-version=3.11"
+    );
+
+    fs_err::write(
+        check_dir.join("pyproject.toml"),
+        "[project]\nname = \"check-ver\"\nversion = \"0.1.0\"\nrequires-python = \">=3.10\"\n\n[tool.omni]\npython-version = \"3.12\"\n",
+    )
+    .expect("write check py312");
+    let check_312 = run_omni(&check_dir, &["check", "sample.py"]);
+    assert!(
+        check_312.status.success(),
+        "expected check to accept sys.last_exc when python-version=3.12:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&check_312.stdout),
+        String::from_utf8_lossy(&check_312.stderr)
+    );
+
+    fs_err::write(
+        check_dir.join("pyproject.toml"),
+        "[project]\nname = \"check-ver\"\nversion = \"0.1.0\"\nrequires-python = \">=3.10\"\n\n[tool.omni]\npython-version = \"3.12\"\n\n[tool.omni.check.environment]\npython-version = \"3.11\"\n",
+    )
+    .expect("write check explicit override");
+    let check_override = run_omni(&check_dir, &["check", "sample.py"]);
+    assert!(
+        !check_override.status.success(),
+        "expected explicit [tool.omni.check.environment].python-version to override [tool.omni].python-version"
+    );
+
+    // 6. `omni test` and `omni task` pick up the configured interpreter from `[tool.omni].python-version`.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let native_dir = temp.path().join("native-ver");
+        fs_err::create_dir_all(native_dir.join("tests")).expect("mkdir tests");
+        let wrapper = native_dir.join("custom-python");
+        fs_err::write(
+            &wrapper,
+            format!("#!/bin/sh\nexport OMNI_FROM_PYPROJECT_PY=1\nexec \"{host_python}\" \"$@\"\n"),
+        )
+        .expect("write wrapper");
+        let mut perms = fs_err::metadata(&wrapper).expect("meta").permissions();
+        perms.set_mode(0o755);
+        fs_err::set_permissions(&wrapper, perms).expect("chmod");
+
+        fs_err::write(
+            native_dir.join("pyproject.toml"),
+            format!(
+                "[project]\nname = \"native-ver\"\nversion = \"0.1.0\"\n\n[tool.omni]\npython-version = \"{}\"\n\n[tool.omni.test]\ntestpaths = [\"tests\"]\n\n[tool.omni.tasks]\ncheck-py = {{ expr = \"__import__('os').environ.get('OMNI_FROM_PYPROJECT_PY')\" }}\n",
+                wrapper.display()
+            ),
+        )
+        .expect("write native pyproject");
+        fs_err::write(
+            native_dir.join("tests").join("test_env.py"),
+            "import os\n\ndef test_uses_pyproject_python():\n    assert os.environ.get('OMNI_FROM_PYPROJECT_PY') == '1'\n",
+        )
+        .expect("write test_env.py");
+
+        let test_out = Command::new(omni_bin())
+            .args(["test"])
+            .env_remove("VIRTUAL_ENV")
+            .current_dir(&native_dir)
+            .output()
+            .expect("omni test");
+        assert!(
+            test_out.status.success(),
+            "omni test did not use pyproject python-version:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&test_out.stdout),
+            String::from_utf8_lossy(&test_out.stderr)
+        );
+
+        let task_out = Command::new(omni_bin())
+            .args(["task", "check-py"])
+            .env_remove("VIRTUAL_ENV")
+            .current_dir(&native_dir)
+            .output()
+            .expect("omni task");
+        assert!(
+            task_out.status.success(),
+            "omni task failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&task_out.stdout),
+            String::from_utf8_lossy(&task_out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&task_out.stdout).contains('1'),
+            "expected omni task to run under custom pyproject python:\n{}",
+            String::from_utf8_lossy(&task_out.stdout)
+        );
+    }
+}

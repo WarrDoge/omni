@@ -49,6 +49,7 @@ rustc-hash = { workspace = true }
 same-file = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+toml_edit = { workspace = true }
 tracing = { workspace = true }
 which = { workspace = true }
 

@@ -1,5 +1,8 @@
 use crate::glob::{ExcludeFilter, IncludeExcludeFilter, IncludeFilter, PortableGlobKind};
-use crate::metadata::pyproject::{ResolveRequiresPythonError, resolve_requires_python_lower_bound};
+use crate::metadata::pyproject::{
+    OmniPythonVersion, ResolveRequiresPythonError, resolve_omni_python_version,
+    resolve_requires_python_lower_bound,
+};
 use crate::metadata::python_version::SupportedPythonVersion;
 use crate::metadata::settings::{OverrideSettings, SrcSettings};
 use crate::{Db, UseUv};
@@ -177,6 +180,24 @@ impl Options {
         let mut options: Self = toml::from_str(content)?;
         options.order_rule_selectors(ty_python_semantic::default_lint_registry());
         Ok(options)
+    }
+
+    /// Infers the Python version from `[tool.omni].python-version` unless it was configured explicitly.
+    pub(crate) fn apply_omni_python_version(
+        &mut self,
+        omni_python_version: &RangedValue<OmniPythonVersion>,
+    ) {
+        if self
+            .environment
+            .as_ref()
+            .is_some_and(|environment| environment.python_version.is_some())
+        {
+            return;
+        }
+
+        if let Some(python_version) = resolve_omni_python_version(omni_python_version) {
+            self.environment.get_or_insert_default().python_version = Some(python_version);
+        }
     }
 
     /// Infers the Python version from `requires-python` unless it was configured explicitly.

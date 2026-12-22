@@ -10,7 +10,7 @@ use uv_cache::Cache;
 use uv_client::BaseClientBuilder;
 use uv_configuration::DependencyGroupsWithDefaults;
 use uv_fs::Simplified;
-use uv_python_discovery::PYTHON_VERSION_FILENAME;
+use uv_python_discovery::PYPROJECT_FILENAME;
 use uv_python_discovery::PythonInstallation;
 use uv_python_discovery::PythonVersionFile;
 use uv_python_discovery::VersionFileDiscoveryOptions;
@@ -82,17 +82,25 @@ pub async fn pin(
             bail!("No Python version file found; use `--rm --global` to remove the global pin");
         }
 
-        fs_err::tokio::remove_file(file.path()).await?;
-        writeln!(
-            printer.stdout(),
-            "Removed {} at `{}`",
-            if global {
-                "global Python pin"
-            } else {
-                "Python version file"
-            },
-            file.path().user_display()
-        )?;
+        file.remove().await?;
+        if file.is_pyproject() {
+            writeln!(
+                printer.stdout(),
+                "Removed `[tool.omni].python-version` from `{}`",
+                file.path().user_display()
+            )?;
+        } else {
+            writeln!(
+                printer.stdout(),
+                "Removed {} at `{}`",
+                if global {
+                    "global Python pin"
+                } else {
+                    "Python version file"
+                },
+                file.path().user_display()
+            )?;
+        }
         return Ok(ExitStatus::Success);
     }
 
@@ -132,7 +140,9 @@ pub async fn pin(
             }
             return Ok(ExitStatus::Success);
         }
-        bail!("No Python version file found; specify a version to create one")
+        bail!(
+            "No Python version pin found in `pyproject.toml` or `.python-version`; specify a version to create one"
+        )
     };
     let request = PythonRequest::parse(&request);
 
@@ -228,8 +238,14 @@ pub async fn pin(
         };
         new.with_versions(vec![request])
     } else {
-        PythonVersionFile::new(project_dir.join(PYTHON_VERSION_FILENAME))
-            .with_versions(vec![request])
+        let target_path = if project_dir.join(PYPROJECT_FILENAME).is_file() {
+            project_dir.join(PYPROJECT_FILENAME)
+        } else if let Some(virtual_project) = &virtual_project {
+            virtual_project.root().join(PYPROJECT_FILENAME)
+        } else {
+            project_dir.join(PYPROJECT_FILENAME)
+        };
+        PythonVersionFile::new(target_path).with_versions(vec![request])
     };
 
     new.write().await?;

@@ -60,7 +60,15 @@ impl std::fmt::Display for PythonRequestSource {
         match self {
             Self::UserRequest => write!(f, "explicit request"),
             Self::DotPythonVersion(file) => {
-                write!(f, "version file at `{}`", file.path().user_display())
+                if file.is_pyproject() {
+                    write!(
+                        f,
+                        "`[tool.omni].python-version` in `{}`",
+                        file.path().user_display()
+                    )
+                } else {
+                    write!(f, "version file at `{}`", file.path().user_display())
+                }
             }
             Self::RequiresPython => write!(f, "`requires-python` metadata"),
         }

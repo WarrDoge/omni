@@ -100,9 +100,17 @@ impl Hinted for PythonSelectionError {
     fn hints(&self) -> Hints<'_> {
         match self {
             Self::Python(error) => error.hints(),
-            Self::DotPythonVersionProjectIncompatibility { .. } => Hints::from(
-                "Use `uv python pin` to update the `.python-version` file to a compatible version",
-            ),
+            Self::DotPythonVersionProjectIncompatibility { python_request, .. } => {
+                if python_request.ends_with("pyproject.toml") {
+                    Hints::from(
+                        "Use `omni python pin` to update `[tool.omni].python-version` in `pyproject.toml` to a compatible version",
+                    )
+                } else {
+                    Hints::from(
+                        "Use `uv python pin` to update the `.python-version` file to a compatible version",
+                    )
+                }
+            }
             Self::RequestedPythonProjectIncompatibility(..)
             | Self::RequiresPythonProjectIncompatibility(..)
             | Self::RequestedPythonScriptIncompatibility(..)

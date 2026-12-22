@@ -17,8 +17,27 @@ use ruff_linter::settings::types::{PythonVersion, RequiredVersion};
 use crate::options::{Options, validate_required_version};
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum OmniPythonVersion {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+impl OmniPythonVersion {
+    fn first(&self) -> Option<&str> {
+        match self {
+            Self::Single(value) => Some(value.as_str()),
+            Self::Multiple(values) => values.first().map(String::as_str),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub(super) struct OmniTools {
     pub(super) ruff: Option<Options>,
+    #[serde(default)]
+    pub(super) python_version: Option<OmniPythonVersion>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +49,14 @@ pub(super) struct Tools {
 impl Tools {
     fn into_ruff_options(self) -> Option<Options> {
         self.omni.and_then(|omni| omni.ruff).or(self.ruff)
+    }
+
+    fn omni_target_version(&self) -> Option<PythonVersion> {
+        self.omni
+            .as_ref()
+            .and_then(|omni| omni.python_version.as_ref())
+            .and_then(OmniPythonVersion::first)
+            .and_then(parse_omni_python_version)
     }
 
     fn has_ruff(&self) -> bool {
@@ -176,16 +203,19 @@ pub(super) fn load_options<P: AsRef<Path>>(path: P) -> Result<Options> {
     let path = path.as_ref();
     if path.ends_with("pyproject.toml") {
         let pyproject = parse_pyproject_toml(path)?;
+        let omni_target_version = pyproject.tool.as_ref().and_then(Tools::omni_target_version);
         let mut ruff = pyproject
             .tool
             .and_then(Tools::into_ruff_options)
             .unwrap_or_default();
         if ruff.target_version.is_none() {
-            if let Some(project) = pyproject.project {
-                if let Some(requires_python) = project.requires_python {
-                    ruff.target_version = get_minimum_supported_version(&requires_python);
-                }
-            }
+            ruff.target_version = omni_target_version.or_else(|| {
+                pyproject
+                    .project
+                    .as_ref()
+                    .and_then(|project| project.requires_python.as_ref())
+                    .and_then(get_minimum_supported_version)
+            });
         }
         Ok(ruff)
     } else {
@@ -218,12 +248,48 @@ fn get_fallback_target_version(dir: &Path) -> Option<PythonVersion> {
         }
     };
 
+    if let Some(version) = pyproject.tool.as_ref().and_then(Tools::omni_target_version) {
+        return Some(version);
+    }
+
     if let Some(project) = pyproject.project {
         if let Some(requires_python) = project.requires_python {
             return get_minimum_supported_version(&requires_python);
         }
     }
     None
+}
+
+/// Parse a `[tool.omni].python-version` request string (e.g. `3.12`, `3.12.8`, `cpython@3.12`)
+/// into a Ruff [`PythonVersion`].
+fn parse_omni_python_version(raw: &str) -> Option<PythonVersion> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('\\') {
+        return None;
+    }
+
+    let version_part = match trimmed.rsplit_once('@') {
+        Some((_, rhs)) => rhs,
+        None => {
+            let lower = trimmed.to_ascii_lowercase();
+            let stripped = ["cpython", "pypy", "graalpy", "pyodide", "python"]
+                .into_iter()
+                .find_map(|prefix| lower.strip_prefix(prefix).map(|rest| &trimmed[trimmed.len() - rest.len()..]))
+                .unwrap_or(trimmed);
+            stripped.trim_start_matches('-')
+        }
+    };
+
+    let mut parts = version_part.split('.');
+    let major: u64 = parts.next()?.parse().ok()?;
+    let minor_raw = parts.next()?;
+    let minor_digits: String = minor_raw.chars().take_while(char::is_ascii_digit).collect();
+    if minor_digits.is_empty() {
+        return None;
+    }
+    let minor: u64 = minor_digits.parse().ok()?;
+    let parsed = Version::new([major, minor]);
+    PythonVersion::iter().find(|version| Version::from(*version) == parsed)
 }
 
 /// Infer the minimum supported [`PythonVersion`] from a `requires-python` specifier.
