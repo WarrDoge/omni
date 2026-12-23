@@ -3,19 +3,16 @@ members = [
     "crates/omni",
     "crates/omni-bundle",
     "crates/omni-config",
-    "crates/omni-hooks",
     "crates/omni-task",
     "crates/omni-test",
 ]
 exclude = [
-    "crates/omni-lint",
-    "crates/omni-package",
-    "crates/omni-types",
+    "crates/omni-hooks",
 ]
 resolver = "2"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.98"
 license = "Apache-2.0"
@@ -26,17 +23,18 @@ repository = "https://github.com/WarrDoge/omni"
 omni-bundle = { path = "crates/omni-bundle" }
 omni-config = { path = "crates/omni-config" }
 omni-hooks = { path = "crates/omni-hooks" }
-omni-lint = { path = "crates/omni-lint" }
-omni-package = { path = "crates/omni-package" }
 omni-task = { path = "crates/omni-task" }
 omni-test = { path = "crates/omni-test" }
-omni-types = { path = "crates/omni-types" }
 
-# Shared parser/AST and allocator internals from omni-lint / omni-package
-ruff_python_ast = { path = "crates/omni-lint/crates/ruff_python_ast" }
-ruff_python_parser = { path = "crates/omni-lint/crates/ruff_python_parser" }
-ruff_source_file = { path = "crates/omni-lint/crates/ruff_source_file" }
-uv-performance-memory-allocator = { path = "crates/omni-package/crates/uv-performance-memory-allocator" }
+# Upstream Astral crates (embedded directly without vendored forks)
+uv = { git = "https://github.com/astral-sh/uv.git", tag = "0.14.0", default-features = false }
+uv-performance-memory-allocator = { git = "https://github.com/astral-sh/uv.git", tag = "0.14.0" }
+ruff = { git = "https://github.com/astral-sh/ruff.git", tag = "0.17.8" }
+ruff_command_line = { git = "https://github.com/astral-sh/ruff.git", tag = "0.17.8" }
+ruff_python_ast = { git = "https://github.com/astral-sh/ruff.git", tag = "0.17.8" }
+ruff_python_parser = { git = "https://github.com/astral-sh/ruff.git", tag = "0.17.8" }
+ruff_source_file = { git = "https://github.com/astral-sh/ruff.git", tag = "0.17.8" }
+ty = { git = "https://github.com/astral-sh/ruff.git", tag = "0.17.8" }
 
 # Shared third-party dependencies (aligned with vendored uv/ruff versions)
 anstream = { version = "1.0.0", default-features = false, features = ["auto", "wincon"] }

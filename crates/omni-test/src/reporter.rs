@@ -33,6 +33,8 @@ pub struct TestCaseResult {
     pub traceback: Option<String>,
     pub stdout: String,
     pub stderr: String,
+    #[serde(default)]
+    pub hypothesis_stats: Option<String>,
 }
 
 /// Aggregate session statistics.
@@ -183,6 +185,20 @@ pub fn print_summary(
                     let _ = writeln!(stdout);
                 }
             }
+        }
+    }
+
+    let hyp_stats: Vec<&str> = results
+        .iter()
+        .filter_map(|result| result.hypothesis_stats.as_deref())
+        .filter(|text| !text.trim().is_empty())
+        .collect();
+    if !hyp_stats.is_empty() {
+        let _ = writeln!(stdout);
+        let _ = writeln!(stdout, "{}", "=== Hypothesis Statistics ===".bold());
+        for stats in hyp_stats {
+            let _ = writeln!(stdout, "{stats}");
+            let _ = writeln!(stdout);
         }
     }
 

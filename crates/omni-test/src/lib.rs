@@ -17,13 +17,13 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use omni_config::{PyProject, find_python};
 
-use crate::config::TestConfig;
+use crate::config::{HypothesisDeadline, TestConfig};
 use crate::discovery::{DiscoveredTest, discover_tests};
 use crate::filter::FilterExpr;
 use crate::reporter::{
     SessionSummary, TestCaseResult, TestOutcome, print_header, print_summary, write_junit_xml,
 };
-use crate::runner::{RunOptions, execute_tests};
+use crate::runner::{HypothesisOptions, RunOptions, execute_tests};
 
 /// Command-line arguments for `omni test`.
 #[derive(Debug, Parser)]
@@ -95,6 +95,30 @@ pub struct TestArgs {
     /// Explicit Python interpreter or virtual environment path.
     #[arg(long = "python", value_name = "PATH")]
     pub python: Option<PathBuf>,
+
+    /// Load a registered Hypothesis settings profile.
+    #[arg(long = "hypothesis-profile", value_name = "PROFILE")]
+    pub hypothesis_profile: Option<String>,
+
+    /// Override Hypothesis verbosity (`quiet`, `normal`, `verbose`, `debug`).
+    #[arg(
+        long = "hypothesis-verbosity",
+        value_name = "LEVEL",
+        value_parser = ["quiet", "normal", "verbose", "debug"]
+    )]
+    pub hypothesis_verbosity: Option<String>,
+
+    /// Print Hypothesis statistics after the test session.
+    #[arg(long = "hypothesis-show-statistics")]
+    pub hypothesis_show_statistics: bool,
+
+    /// Set a deterministic seed for all Hypothesis tests.
+    #[arg(long = "hypothesis-seed", value_name = "SEED")]
+    pub hypothesis_seed: Option<String>,
+
+    /// Enable the Hypothesis `explain` phase for failing tests.
+    #[arg(long = "hypothesis-explain")]
+    pub hypothesis_explain: bool,
 
     /// Increase verbosity (print each test node ID and outcome).
     #[arg(short = 'v', long = "verbose", conflicts_with = "quiet")]
@@ -177,7 +201,7 @@ pub fn run(args: TestArgs) -> Result<ExitCode> {
     }
 
     let python = find_python(&project_root, args.python.as_deref()).context(
-        "Could not find a Python interpreter (checked .venv, VIRTUAL_ENV, pyproject.toml, and PATH)",
+        "Could not find a Python interpreter (checked .venv, VIRTUAL_ENV, .python-version, and PATH)",
     )?;
 
     let workers = resolve_workers(args.workers.as_deref(), config.workers.as_ref());
@@ -197,6 +221,7 @@ pub fn run(args: TestArgs) -> Result<ExitCode> {
         args.quiet,
     );
 
+    let hypothesis = resolve_hypothesis_options(&args, &config)?;
     let tb_style = args.tb;
     let run_options = RunOptions {
         project_root: project_root.clone(),
@@ -210,6 +235,7 @@ pub fn run(args: TestArgs) -> Result<ExitCode> {
         tb_style: tb_style.clone(),
         keyword_expr: args.keyword,
         marker_expr: args.marker,
+        hypothesis,
     };
 
     let (results, summary): (Vec<TestCaseResult>, SessionSummary) =
@@ -238,6 +264,69 @@ pub fn run(args: TestArgs) -> Result<ExitCode> {
         return Ok(ExitCode::from(1));
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn resolve_hypothesis_options(args: &TestArgs, config: &TestConfig) -> Result<HypothesisOptions> {
+    let verbosity = args
+        .hypothesis_verbosity
+        .clone()
+        .or_else(|| config.hypothesis.verbosity.clone());
+    if let Some(level) = &verbosity
+        && !matches!(level.as_str(), "quiet" | "normal" | "verbose" | "debug")
+    {
+        anyhow::bail!(
+            "Invalid `[tool.omni.test.hypothesis].verbosity` `{level}`: expected `quiet`, `normal`, `verbose`, or `debug`"
+        );
+    }
+
+    let cli_profile = args.hypothesis_profile.is_some();
+    let (deadline_ms, deadline_disabled) = if cli_profile {
+        (None, false)
+    } else {
+        match &config.hypothesis.deadline {
+            Some(HypothesisDeadline::Flag(false) | HypothesisDeadline::Millis(0)) => (None, true),
+            Some(HypothesisDeadline::Millis(ms)) => (Some(*ms), false),
+            Some(HypothesisDeadline::Flag(true)) | None => (None, false),
+        }
+    };
+
+    Ok(HypothesisOptions {
+        profile: args
+            .hypothesis_profile
+            .clone()
+            .or_else(|| config.hypothesis.profile.clone()),
+        verbosity: if cli_profile {
+            args.hypothesis_verbosity.clone()
+        } else {
+            verbosity
+        },
+        show_statistics: args.hypothesis_show_statistics || config.hypothesis.show_statistics,
+        seed: args.hypothesis_seed.clone().or_else(|| {
+            config
+                .hypothesis
+                .seed
+                .as_ref()
+                .map(config::HypothesisSeed::as_string)
+        }),
+        explain: args.hypothesis_explain || (!cli_profile && config.hypothesis.explain),
+        max_examples: if cli_profile {
+            None
+        } else {
+            config.hypothesis.max_examples
+        },
+        deadline_ms,
+        deadline_disabled,
+        derandomize: if cli_profile {
+            None
+        } else {
+            config.hypothesis.derandomize
+        },
+        database: if cli_profile {
+            None
+        } else {
+            config.hypothesis.database.clone()
+        },
+    })
 }
 
 fn resolve_workers(cli: Option<&str>, configured: Option<&config::WorkersSetting>) -> usize {
@@ -407,6 +496,7 @@ def test_failing():
             tb_style: "short".to_string(),
             keyword_expr: None,
             marker_expr: None,
+            hypothesis: HypothesisOptions::default(),
         };
 
         let (results, summary) = execute_tests(&discovered, &config, &options).expect("execute");
@@ -423,5 +513,147 @@ def test_failing():
             tb.contains("assert left == right"),
             "expected failing source line in: {tb}"
         );
+    }
+
+    #[test]
+    fn formats_pep678_notes_and_exception_groups_in_short_traceback() {
+        let Some(python) = find_python(Path::new("."), None) else {
+            return;
+        };
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let tests_dir = temp.path().join("tests");
+        fs_err::create_dir_all(&tests_dir).expect("mkdir");
+        fs_err::write(
+            tests_dir.join("test_notes_and_groups.py"),
+            r#"
+import sys
+import unittest
+
+def test_with_note():
+    err = AssertionError("boom")
+    if hasattr(err, "add_note"):
+        err.add_note("Failing test case: test_with_note(x=10)")
+    raise err
+
+def test_with_group():
+    if sys.version_info < (3, 11):
+        raise AssertionError("fallback")
+    first = ValueError("neg")
+    first.add_note("Failing test case: x=-1")
+    second = TypeError("pos")
+    second.add_note("Failing test case: x=1")
+    raise ExceptionGroup("Hypothesis found 2 distinct failures.", [first, second])
+
+class _Holder:
+    class TestCase(unittest.TestCase):
+        def runTest(self):
+            self.assertEqual(1 + 1, 2)
+
+TestAssigned = _Holder.TestCase
+"#,
+        )
+        .expect("write test_notes_and_groups.py");
+
+        let config = TestConfig {
+            testpaths: vec!["tests".to_string()],
+            ..TestConfig::default()
+        };
+        let discovered = discover_tests(temp.path(), &[], &config, None, None).expect("discover");
+        assert_eq!(discovered.len(), 3);
+
+        let options = RunOptions {
+            project_root: temp.path().to_path_buf(),
+            python,
+            workers: 1,
+            verbose: false,
+            quiet: true,
+            capture: true,
+            maxfail: None,
+            timeout: None,
+            tb_style: "short".to_string(),
+            keyword_expr: None,
+            marker_expr: None,
+            hypothesis: HypothesisOptions::default(),
+        };
+        let (results, summary) = execute_tests(&discovered, &config, &options).expect("execute");
+        assert_eq!(summary.passed, 1);
+        assert_eq!(summary.failed, 2);
+
+        let note_case = results
+            .iter()
+            .find(|r| r.node_id.ends_with("test_with_note"))
+            .expect("note failure");
+        let note_tb = note_case.traceback.as_deref().unwrap_or("");
+        assert!(
+            note_tb.contains("Failing test case: test_with_note(x=10)"),
+            "expected PEP 678 note in short traceback:\n{note_tb}"
+        );
+
+        let group_case = results
+            .iter()
+            .find(|r| r.node_id.ends_with("test_with_group"))
+            .expect("group failure");
+        let group_tb = group_case.traceback.as_deref().unwrap_or("");
+        assert!(
+            group_tb.contains("Sub-exception 1/2")
+                && group_tb.contains("Failing test case: x=-1")
+                && group_tb.contains("Failing test case: x=1"),
+            "expected ExceptionGroup sub-exceptions and notes in short traceback:\n{group_tb}"
+        );
+    }
+
+    #[test]
+    fn parses_hypothesis_pyproject_config() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs_err::write(
+            temp.path().join("pyproject.toml"),
+            r#"
+[project]
+name = "hyp-cfg"
+version = "0.1.0"
+
+[tool.omni.test]
+testpaths = ["tests"]
+
+[tool.omni.test.hypothesis]
+profile = "ci"
+verbosity = "verbose"
+show-statistics = true
+seed = 12345
+explain = true
+max-examples = 250
+deadline = false
+derandomize = true
+database = "none"
+"#,
+        )
+        .expect("write pyproject.toml");
+
+        let project = PyProject::discover(temp.path())
+            .expect("discover")
+            .expect("pyproject");
+        let parsed: TestConfig = project
+            .omni_section("test")
+            .expect("parse [tool.omni.test]");
+        assert_eq!(parsed.hypothesis.profile.as_deref(), Some("ci"));
+        assert_eq!(parsed.hypothesis.verbosity.as_deref(), Some("verbose"));
+        assert!(parsed.hypothesis.show_statistics);
+        assert_eq!(
+            parsed
+                .hypothesis
+                .seed
+                .as_ref()
+                .map(config::HypothesisSeed::as_string),
+            Some("12345".to_string())
+        );
+        assert!(parsed.hypothesis.explain);
+        assert_eq!(parsed.hypothesis.max_examples, Some(250));
+        assert_eq!(
+            parsed.hypothesis.deadline,
+            Some(HypothesisDeadline::Flag(false))
+        );
+        assert_eq!(parsed.hypothesis.derandomize, Some(true));
+        assert_eq!(parsed.hypothesis.database.as_deref(), Some("none"));
     }
 }

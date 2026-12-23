@@ -325,6 +325,7 @@ fn parse_test_file(
             }
             Stmt::ClassDef(class_def) => {
                 let is_unittest = is_unittest_testcase(class_def);
+                let inherits_generated_testcase = is_generated_testcase_subclass(class_def);
                 let matches_class = is_unittest || class_matcher.is_match(class_def.name.as_str());
                 if !matches_class || (!is_unittest && class_has_init(class_def)) {
                     continue;
@@ -334,10 +335,15 @@ fn parse_test_file(
                     extract_markers(&class_def.decorator_list);
                 extend_unique(&mut class_markers, &module_markers);
 
+                let mut found_methods = false;
+                let mut has_run_test = false;
                 for body_stmt in &class_def.body {
                     let Stmt::FunctionDef(method) = body_stmt else {
                         continue;
                     };
+                    if method.name.as_str() == "runTest" {
+                        has_run_test = true;
+                    }
                     let matches_method = if is_unittest {
                         method.name.as_str().starts_with("test")
                     } else {
@@ -353,6 +359,7 @@ fn parse_test_file(
                             method.name
                         );
                     }
+                    found_methods = true;
                     let (mut markers, method_parametrized, method_unknown) =
                         extract_markers(&method.decorator_list);
                     extend_unique(&mut markers, &class_markers);
@@ -371,6 +378,67 @@ fn parse_test_file(
                         markers,
                         is_parametrized: class_parametrized || method_parametrized,
                         has_unknown_markers: class_unknown || method_unknown || module_unknown,
+                        requested_ids: Vec::new(),
+                    });
+                }
+
+                // Collect `RuleBasedStateMachine.TestCase` subclasses and `TestCase` subclasses
+                // that expose `runTest` without `def test_*` methods.
+                if is_unittest && !found_methods && (has_run_test || inherits_generated_testcase) {
+                    let mut markers = class_markers;
+                    if inherits_generated_testcase
+                        && !markers.iter().any(|marker| marker == "hypothesis")
+                    {
+                        markers.push("hypothesis".to_string());
+                    }
+                    let line = line_index
+                        .line_column(class_def.range.start(), &source)
+                        .line
+                        .get();
+                    discovered.push(DiscoveredTest {
+                        file: file.to_path_buf(),
+                        rel_path: rel_path.clone(),
+                        class_name: Some(class_def.name.to_string()),
+                        function_name: "runTest".to_string(),
+                        line,
+                        is_async: false,
+                        is_unittest: true,
+                        markers,
+                        is_parametrized: class_parametrized,
+                        has_unknown_markers: true,
+                        requested_ids: Vec::new(),
+                    });
+                }
+            }
+            Stmt::Assign(assign) if is_generated_testcase_expr(assign.value.as_ref()) => {
+                // Collect module-level Hypothesis stateful test assignments such as
+                // `TestMachine = MyStateMachine.TestCase`.
+                for target in &assign.targets {
+                    let Expr::Name(name) = target else {
+                        continue;
+                    };
+                    if !class_matcher.is_match(name.id.as_str()) {
+                        continue;
+                    }
+                    let mut markers = module_markers.clone();
+                    if !markers.iter().any(|marker| marker == "hypothesis") {
+                        markers.push("hypothesis".to_string());
+                    }
+                    let line = line_index
+                        .line_column(assign.range.start(), &source)
+                        .line
+                        .get();
+                    discovered.push(DiscoveredTest {
+                        file: file.to_path_buf(),
+                        rel_path: rel_path.clone(),
+                        class_name: Some(name.id.to_string()),
+                        function_name: "runTest".to_string(),
+                        line,
+                        is_async: false,
+                        is_unittest: true,
+                        markers,
+                        is_parametrized: false,
+                        has_unknown_markers: true,
                         requested_ids: Vec::new(),
                     });
                 }
@@ -450,6 +518,26 @@ fn is_unittest_testcase(class_def: &StmtClassDef) -> bool {
         }
         _ => false,
     })
+}
+
+fn is_generated_testcase_expr(expr: &Expr) -> bool {
+    let Expr::Attribute(attr) = expr else {
+        return false;
+    };
+    if attr.attr.as_str() != "TestCase" {
+        return false;
+    }
+    !matches!(
+        attr.value.as_ref(),
+        Expr::Name(base) if base.id.as_str() == "unittest"
+    )
+}
+
+fn is_generated_testcase_subclass(class_def: &StmtClassDef) -> bool {
+    let Some(arguments) = &class_def.arguments else {
+        return false;
+    };
+    arguments.args.iter().any(is_generated_testcase_expr)
 }
 
 fn class_has_init(class_def: &StmtClassDef) -> bool {
@@ -537,11 +625,20 @@ fn extract_marker_name(expr: &Expr) -> Option<String> {
         other => other,
     };
 
+    if let Expr::Name(name) = target
+        && name.id.as_str() == "given"
+    {
+        return Some("hypothesis".to_string());
+    }
+
     let Expr::Attribute(attr) = target else {
         return None;
     };
 
     let marker_name = attr.attr.as_str();
+    if marker_name == "given" {
+        return Some("hypothesis".to_string());
+    }
     match attr.value.as_ref() {
         Expr::Name(base) if base.id.as_str() == "mark" => Some(marker_name.to_string()),
         Expr::Name(base) if base.id.as_str() == "unittest" => match marker_name {
@@ -680,5 +777,68 @@ class TestIgnoredWithInit:
         let filtered =
             discover_tests(temp.path(), &[], &config, None, Some(&slow_only)).expect("filtered");
         assert_eq!(filtered[0].function_name, "test_add");
+    }
+
+    #[test]
+    fn discovers_hypothesis_given_markers_and_stateful_testcases() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let tests_dir = temp.path().join("tests");
+        fs_err::create_dir_all(&tests_dir).expect("mkdir");
+        fs_err::write(
+            tests_dir.join("test_props.py"),
+            r"
+import hypothesis
+from hypothesis import given, strategies as st
+from hypothesis.stateful import RuleBasedStateMachine
+
+@given(st.integers())
+def test_direct_given(x):
+    assert x == x
+
+@hypothesis.given(st.text())
+def test_qualified_given(s):
+    assert isinstance(s, str)
+
+def test_plain():
+    assert True
+
+class CounterMachine(RuleBasedStateMachine):
+    pass
+
+TestAssigned = CounterMachine.TestCase
+
+class TestSubclassed(CounterMachine.TestCase):
+    pass
+",
+        )
+        .expect("write test_props.py");
+
+        let config = TestConfig::default();
+        let all = discover_tests(temp.path(), &[], &config, None, None).expect("discover all");
+        let all_ids: Vec<String> = all.iter().map(DiscoveredTest::node_id).collect();
+        assert_eq!(
+            all_ids,
+            vec![
+                "tests/test_props.py::test_direct_given",
+                "tests/test_props.py::test_qualified_given",
+                "tests/test_props.py::test_plain",
+                "tests/test_props.py::TestAssigned::runTest",
+                "tests/test_props.py::TestSubclassed::runTest",
+            ]
+        );
+
+        let hyp_only = FilterExpr::parse("hypothesis").expect("filter");
+        let filtered =
+            discover_tests(temp.path(), &[], &config, None, Some(&hyp_only)).expect("filtered");
+        let hyp_ids: Vec<String> = filtered.iter().map(DiscoveredTest::node_id).collect();
+        assert_eq!(
+            hyp_ids,
+            vec![
+                "tests/test_props.py::test_direct_given",
+                "tests/test_props.py::test_qualified_given",
+                "tests/test_props.py::TestAssigned::runTest",
+                "tests/test_props.py::TestSubclassed::runTest",
+            ]
+        );
     }
 }

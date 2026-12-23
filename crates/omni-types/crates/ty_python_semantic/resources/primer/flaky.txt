@@ -1,4 +1,0 @@
-steam.py
-spark
-stone
-egglog-python

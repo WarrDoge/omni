@@ -1,0 +1,18 @@
+[package]
+name = "prek-consts"
+description = "constant values for prek"
+version = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+repository = { workspace = true }
+license = { workspace = true }
+
+[dependencies]
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[features]
+test-utils = []
+
+[lints]
+workspace = true

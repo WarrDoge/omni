@@ -1,0 +1,175 @@
+// MIT License
+//
+// Copyright (c) 2023 Astral Software Inc.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+use std::fmt::Write;
+
+use anyhow::Result;
+use owo_colors::OwoColorize;
+use prek_update::{UpdateRequest, Updater};
+use tracing::{debug, enabled};
+
+use crate::cli::ExitStatus;
+use crate::http::reqwest_client;
+use crate::install_source::InstallSource;
+use crate::printer::Printer;
+
+fn format_install_hint() -> String {
+    match InstallSource::detect() {
+        Some(s) => format!(
+            "{}{} You installed prek via {}. To update, run `{}`",
+            "hint".cyan().bold(),
+            ":".bold(),
+            s.description(),
+            s.update_instructions()
+        ),
+        None => format!(
+            "{}{} If you installed prek with pip, brew, or another package manager, update prek with `pip install --upgrade`, `brew upgrade`, or similar.",
+            "hint".cyan().bold(),
+            ":".bold()
+        ),
+    }
+}
+
+/// Attempt to update the prek binary.
+pub(crate) async fn self_update(
+    version: Option<String>,
+    token: Option<String>,
+    printer: Printer,
+) -> Result<ExitStatus> {
+    // Load the "install receipt" for the current binary. If the receipt is not found, then
+    // prek was likely installed via a package manager.
+    let Ok(updater) = Updater::load_receipt() else {
+        debug!("no receipt found; assuming prek was installed via a package manager");
+        writeln!(
+            printer.stderr(),
+            "{}{} Self-update is only available for prek binaries installed via the standalone installation scripts.",
+            "error".red().bold(),
+            ":".bold(),
+        )?;
+        writeln!(printer.stderr(), "{}", format_install_hint())?;
+        return Ok(ExitStatus::Error);
+    };
+
+    // Ensure the receipt is for the current binary. If it's not, then the user likely has multiple
+    // prek binaries installed, and the current binary was _not_ installed via the standalone
+    // installation scripts.
+    if !updater.check_receipt_is_for_this_executable()? {
+        debug!(
+            "receipt is not for this executable; assuming prek was installed via a package manager"
+        );
+        writeln!(
+            printer.stderr(),
+            "{}{} Self-update is only available for prek binaries installed via the standalone installation scripts.",
+            "error".red().bold(),
+            ":".bold(),
+        )?;
+        writeln!(printer.stderr(), "{}", format_install_hint())?;
+        return Ok(ExitStatus::Error);
+    }
+
+    writeln!(
+        printer.stderr(),
+        "{}",
+        format_args!(
+            "{}{} Checking for updates...",
+            "info".cyan().bold(),
+            ":".bold()
+        )
+    )?;
+
+    let update_request = if let Some(version) = version.as_deref() {
+        UpdateRequest::SpecificTag(version)
+    } else {
+        UpdateRequest::Latest
+    };
+
+    // Run the updater. This involves a network request, since we need to determine the latest
+    // available version of prek.
+    match updater
+        .run(
+            reqwest_client()?,
+            update_request,
+            token.as_deref(),
+            enabled!(tracing::Level::DEBUG),
+        )
+        .await
+    {
+        Ok(Some(result)) => {
+            let version_information = format!(
+                "from {} to {}",
+                format!("v{}", result.old_version).bold().white(),
+                format!("v{}", result.new_version).bold().white(),
+            );
+
+            writeln!(
+                printer.stderr(),
+                "{}",
+                format_args!(
+                    "{}{} Upgraded prek {}! {}",
+                    "success".green().bold(),
+                    ":".bold(),
+                    version_information,
+                    format!(
+                        "https://github.com/j178/prek/releases/tag/{}",
+                        result.new_version_tag
+                    )
+                    .cyan()
+                )
+            )?;
+        }
+        Ok(None) => {
+            writeln!(
+                printer.stderr(),
+                "{}",
+                format_args!(
+                    "{}{} You're on the latest version of prek ({})",
+                    "success".green().bold(),
+                    ":".bold(),
+                    format!("v{}", env!("CARGO_PKG_VERSION")).bold().white()
+                )
+            )?;
+        }
+        Err(err) => {
+            return if let Some(request_error) = err.downcast_ref::<reqwest::Error>() {
+                if request_error.status() == Some(http::StatusCode::FORBIDDEN) && token.is_none() {
+                    writeln!(
+                        printer.stderr(),
+                        "{}",
+                        format_args!(
+                            "{}{} GitHub API rate limit exceeded. Please provide a GitHub token via the {} option.",
+                            "error".red().bold(),
+                            ":".bold(),
+                            "`--token`".green().bold()
+                        )
+                    )?;
+                    Ok(ExitStatus::Error)
+                } else {
+                    Err(err)
+                }
+            } else {
+                Err(err)
+            };
+        }
+    }
+
+    Ok(ExitStatus::Success)
+}

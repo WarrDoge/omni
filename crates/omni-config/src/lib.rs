@@ -142,55 +142,12 @@ impl PyProject {
             .as_table()?
             .get(section)
     }
-
-    /// Returns all Python version requests declared under `[tool.omni].python-version`.
-    ///
-    /// Supports either a single string (`python-version = "3.12"`) or a list of strings
-    /// (`python-version = ["3.12", "3.13"]`).
-    pub fn python_versions(&self) -> Vec<String> {
-        let Some(value) = self.raw_omni_section("python-version") else {
-            return Vec::new();
-        };
-        match value {
-            toml::Value::String(text) => {
-                let trimmed = text.trim();
-                if trimmed.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![trimmed.to_string()]
-                }
-            }
-            toml::Value::Array(items) => items
-                .iter()
-                .filter_map(toml::Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-
-    /// Returns the primary Python version request from `[tool.omni].python-version`, if set.
-    pub fn python_version(&self) -> Option<String> {
-        self.python_versions().into_iter().next()
-    }
 }
 
-/// Discovers the pinned Python version request starting at `start_dir` and walking upward.
-///
-/// In each directory, `[tool.omni].python-version` in `pyproject.toml` takes precedence over
-/// `.python-version` and `.python-versions`.
+/// Discovers the pinned Python version request starting at `start_dir` and walking upward
+/// through `.python-version` and `.python-versions`.
 pub fn discover_python_version(start_dir: &Path) -> Option<String> {
     for directory in start_dir.ancestors() {
-        let pyproject_path = directory.join("pyproject.toml");
-        if pyproject_path.is_file()
-            && let Ok(pyproject) = PyProject::load(&pyproject_path)
-            && let Some(version) = pyproject.python_version()
-        {
-            return Some(version);
-        }
-
         for dotfile in [".python-version", ".python-versions"] {
             let candidate = directory.join(dotfile);
             if candidate.is_file()
@@ -274,7 +231,7 @@ pub fn find_site_packages(venv_root: &Path) -> Option<PathBuf> {
 
 /// Resolves the best Python interpreter for a project:
 /// explicit override -> `<project_root>/.venv` -> `VIRTUAL_ENV` ->
-/// `[tool.omni].python-version` (or `.python-version` fallback) -> `python3` / `python` on `PATH`.
+/// `.python-version` -> `python3` / `python` on `PATH`.
 pub fn find_python(project_root: &Path, explicit: Option<&Path>) -> Option<PathBuf> {
     if let Some(path) = explicit {
         if path.is_dir() {
@@ -431,9 +388,13 @@ fn uv_python_install_dir() -> Option<PathBuf> {
     } else if let Some(xdg) = env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
         Some(PathBuf::from(xdg).join("uv").join("python"))
     } else {
-        env::var_os("HOME")
-            .filter(|v| !v.is_empty())
-            .map(|home| PathBuf::from(home).join(".local").join("share").join("uv").join("python"))
+        env::var_os("HOME").filter(|v| !v.is_empty()).map(|home| {
+            PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("uv")
+                .join("python")
+        })
     }
 }
 
@@ -493,7 +454,11 @@ fn find_managed_python_in_dir(
     best.map(|(_, path)| path)
 }
 
-fn managed_python_executable(dir: &Path, implementation: &str, freethreaded: bool) -> Option<PathBuf> {
+fn managed_python_executable(
+    dir: &Path,
+    implementation: &str,
+    freethreaded: bool,
+) -> Option<PathBuf> {
     if cfg!(windows) {
         let candidates: &[&str] = if implementation == "pypy" {
             &["pypy3.exe", "pypy.exe", "python.exe"]
@@ -640,29 +605,17 @@ name = "hello"
     }
 
     #[test]
-    fn discovers_python_version_with_pyproject_precedence() {
+    fn discovers_python_version_from_dotfiles() {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = temp.path();
+        let nested = root.join("pkg").join("sub");
+        fs_err::create_dir_all(&nested).unwrap();
 
-        fs_err::write(root.join("pyproject.toml"), "[project]\nname = \"demo\"\n").unwrap();
-        fs_err::write(root.join(".python-version"), "3.11\n").unwrap();
-        assert_eq!(discover_python_version(root).as_deref(), Some("3.11"));
+        fs_err::write(root.join(".python-versions"), "# comment\n\n3.11\n3.10\n").unwrap();
+        assert_eq!(discover_python_version(&nested).as_deref(), Some("3.11"));
 
-        fs_err::write(
-            root.join("pyproject.toml"),
-            "[project]\nname = \"demo\"\n\n[tool.omni]\npython-version = \"3.12\"\n",
-        )
-        .unwrap();
-        assert_eq!(discover_python_version(root).as_deref(), Some("3.12"));
-
-        fs_err::write(
-            root.join("pyproject.toml"),
-            "[tool.omni]\npython-version = [\"3.13\", \"3.12\"]\n",
-        )
-        .unwrap();
-        let pyproject = PyProject::discover_required(root).unwrap();
-        assert_eq!(pyproject.python_versions(), vec!["3.13", "3.12"]);
-        assert_eq!(discover_python_version(root).as_deref(), Some("3.13"));
+        fs_err::write(root.join(".python-version"), "3.12\n").unwrap();
+        assert_eq!(discover_python_version(&nested).as_deref(), Some("3.12"));
     }
 
     #[test]
@@ -721,20 +674,22 @@ name = "hello"
     }
 
     #[test]
-    fn find_python_uses_explicit_path_in_pyproject_when_no_venv() {
+    fn find_python_uses_explicit_path_in_dotfile_when_no_venv() {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = temp.path();
         let fake_py = root.join("custom-python");
         fs_err::write(&fake_py, "#!/bin/sh\n").unwrap();
 
-        let escaped = fake_py.to_string_lossy().replace('\\', "\\\\");
         fs_err::write(
-            root.join("pyproject.toml"),
-            format!("[tool.omni]\npython-version = \"{escaped}\"\n"),
+            root.join(".python-version"),
+            format!("{}\n", fake_py.display()),
         )
         .unwrap();
 
-        // Only runs when no local .venv and VIRTUAL_ENV is absent; direct request resolution always works.
+        assert_eq!(
+            discover_python_version(root).as_deref(),
+            Some(fake_py.to_string_lossy().as_ref())
+        );
         assert_eq!(
             find_python_for_request(&fake_py.to_string_lossy()),
             Some(fake_py)

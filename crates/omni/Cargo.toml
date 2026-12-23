@@ -17,11 +17,12 @@ clap = { workspace = true }
 colored = { workspace = true }
 omni-bundle = { workspace = true }
 omni-hooks = { workspace = true }
-omni-lint = { workspace = true }
-omni-package = { workspace = true }
 omni-task = { workspace = true }
 omni-test = { workspace = true }
-omni-types = { workspace = true }
+ruff = { workspace = true }
+ruff_command_line = { workspace = true }
+ty = { workspace = true }
+uv = { workspace = true }
 uv-performance-memory-allocator = { workspace = true }
 wild = { workspace = true }
 

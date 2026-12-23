@@ -303,12 +303,18 @@ def _skip(reason: str = "") -> None:
     raise _Skipped(reason)
 
 
+_skip.Exception = _Skipped
+
+
 def _fail(reason: str = "") -> None:
     raise _Failed(reason)
 
 
 def _xfail(reason: str = "") -> None:
     raise _XFailed(reason)
+
+
+_xfail.Exception = _XFailed
 
 
 def _importorskip(modname: str, minversion: str | None = None, reason: str | None = None):
@@ -330,6 +336,7 @@ def _install_compat_module() -> None:
     global _SKIP_EXC_TYPES, _XFAIL_EXC_TYPES
 
     mod = types.ModuleType("omni_test")
+    mod.__version__ = "0.0.0-omni"
     mod.mark = _MarkGenerator()
     mod.fixture = _fixture_decorator
     mod.raises = _RaisesContext
@@ -684,10 +691,27 @@ def _read_failing_source_line(exc_tb) -> str | None:
     return None
 
 
+def _extract_exception_notes(exc_val) -> list[str]:
+    raw_notes = getattr(exc_val, "__notes__", None)
+    if not raw_notes:
+        return []
+    notes: list[str] = []
+    for note in raw_notes:
+        text = str(note)
+        if text:
+            notes.append(text)
+    return notes
+
+
 def _format_traceback(exc_type, exc_val, exc_tb, tb_style: str) -> str:
+    sub_exceptions = getattr(exc_val, "exceptions", None)
+    if isinstance(sub_exceptions, tuple) and sub_exceptions:
+        return _format_exception_group(exc_type, exc_val, exc_tb, sub_exceptions, tb_style)
+
     source_line = None
     if issubclass(exc_type, AssertionError) and not str(exc_val) and exc_tb is not None:
         source_line = _read_failing_source_line(exc_tb)
+    notes = _extract_exception_notes(exc_val)
 
     if tb_style == "line":
         tb = exc_tb
@@ -695,7 +719,10 @@ def _format_traceback(exc_type, exc_val, exc_tb, tb_style: str) -> str:
             tb = tb.tb_next
         loc = f"{tb.tb_frame.f_code.co_filename}:{tb.tb_lineno}: " if tb is not None else ""
         detail = str(exc_val) or source_line or ""
-        return f"{loc}{exc_type.__name__}: {detail}"
+        header = f"{loc}{exc_type.__name__}: {detail}" if detail else f"{loc}{exc_type.__name__}"
+        if notes:
+            return "\n".join([header, *notes])
+        return header
 
     frames = traceback.extract_tb(exc_tb)
     worker_file = os.path.abspath(__file__) if "__file__" in globals() else ""
@@ -703,8 +730,6 @@ def _format_traceback(exc_type, exc_val, exc_tb, tb_style: str) -> str:
         f for f in frames
         if f.filename not in ("<omni-worker>", "<string>") and os.path.abspath(f.filename) != worker_file
     ]
-    if not filtered:
-        filtered = frames
 
     if tb_style == "short":
         lines = []
@@ -714,6 +739,9 @@ def _format_traceback(exc_type, exc_val, exc_tb, tb_style: str) -> str:
                 lines.append(f"    {frame.line}")
         detail = str(exc_val) or source_line or ""
         lines.append(f"E   {exc_type.__name__}: {detail}" if detail else f"E   {exc_type.__name__}")
+        for note in notes:
+            for note_line in note.splitlines():
+                lines.append(f"    {note_line}")
         return "\n".join(lines)
 
     formatted = "".join(traceback.format_list(filtered))
@@ -721,6 +749,223 @@ def _format_traceback(exc_type, exc_val, exc_tb, tb_style: str) -> str:
     if source_line:
         tail = f"{tail}\nE   {source_line}"
     return f"{formatted}{tail}".rstrip()
+
+
+def _format_exception_group(exc_type, exc_val, exc_tb, sub_exceptions: tuple, tb_style: str) -> str:
+    frames = traceback.extract_tb(exc_tb)
+    worker_file = os.path.abspath(__file__) if "__file__" in globals() else ""
+    filtered = [
+        f for f in frames
+        if f.filename not in ("<omni-worker>", "<string>") and os.path.abspath(f.filename) != worker_file
+    ]
+
+    lines: list[str] = []
+    if tb_style == "short":
+        for frame in filtered:
+            lines.append(f"{frame.filename}:{frame.lineno}: in {frame.name}")
+            if frame.line:
+                lines.append(f"    {frame.line}")
+        lines.append(f"E   {exc_type.__name__}: {exc_val}")
+    elif tb_style == "line":
+        lines.append(f"{exc_type.__name__}: {exc_val}")
+    else:
+        formatted = "".join(traceback.format_list(filtered)).rstrip()
+        if formatted:
+            lines.append(formatted)
+        lines.append(f"{exc_type.__name__}: {exc_val}")
+
+    for note in _extract_exception_notes(exc_val):
+        for note_line in note.splitlines():
+            lines.append(f"    {note_line}")
+
+    total = len(sub_exceptions)
+    for idx, sub in enumerate(sub_exceptions, start=1):
+        lines.append(f"+- Sub-exception {idx}/{total} ---")
+        sub_text = _format_traceback(type(sub), sub, sub.__traceback__, tb_style)
+        for sub_line in sub_text.splitlines():
+            lines.append(f"| {sub_line}")
+    return "\n".join(lines)
+
+
+_HYPOTHESIS_APPLIED_KEY: str | None = None
+
+
+def _has_hypothesis_config(hyp_cfg: dict | None) -> bool:
+    if not hyp_cfg:
+        return False
+    return any([
+        hyp_cfg.get("profile"),
+        hyp_cfg.get("verbosity"),
+        hyp_cfg.get("show_statistics"),
+        hyp_cfg.get("seed") is not None,
+        hyp_cfg.get("explain"),
+        hyp_cfg.get("max_examples") is not None,
+        hyp_cfg.get("deadline_ms") is not None,
+        hyp_cfg.get("deadline_disabled"),
+        hyp_cfg.get("derandomize") is not None,
+        hyp_cfg.get("database") is not None,
+    ])
+
+
+def _configure_hypothesis(hyp_cfg: dict | None) -> None:
+    global _HYPOTHESIS_APPLIED_KEY
+
+    if not _has_hypothesis_config(hyp_cfg):
+        return
+    cfg_key = json.dumps(hyp_cfg, sort_keys=True)
+    if _HYPOTHESIS_APPLIED_KEY == cfg_key:
+        return
+
+    try:
+        import hypothesis
+        from hypothesis import Phase, Verbosity, core, settings
+    except ImportError as exc:
+        raise RuntimeError(
+            "Hypothesis options are configured, but `hypothesis` is not installed in the test environment"
+        ) from exc
+
+    profile = hyp_cfg.get("profile")
+    if profile:
+        settings.load_profile(profile)
+
+    overrides: dict = {}
+    verbosity_name = hyp_cfg.get("verbosity")
+    if verbosity_name and verbosity_name != settings.default.verbosity.name:
+        overrides["verbosity"] = Verbosity[verbosity_name]
+    if hyp_cfg.get("explain") and Phase.explain not in settings.default.phases:
+        overrides["phases"] = (*settings.default.phases, Phase.explain)
+    if hyp_cfg.get("max_examples") is not None:
+        overrides["max_examples"] = int(hyp_cfg["max_examples"])
+    if hyp_cfg.get("deadline_disabled"):
+        overrides["deadline"] = None
+    elif hyp_cfg.get("deadline_ms") is not None:
+        overrides["deadline"] = int(hyp_cfg["deadline_ms"])
+    if hyp_cfg.get("derandomize") is not None:
+        overrides["derandomize"] = bool(hyp_cfg["derandomize"])
+    database = hyp_cfg.get("database")
+    if database is not None:
+        if str(database).lower() == "none":
+            overrides["database"] = None
+        else:
+            from hypothesis.database import DirectoryBasedExampleDatabase
+
+            overrides["database"] = DirectoryBasedExampleDatabase(str(database))
+
+    if overrides:
+        derived_name = f"{settings.get_current_profile_name()}-omni"
+        settings.register_profile(derived_name, **overrides)
+        settings.load_profile(derived_name)
+
+    seed = hyp_cfg.get("seed")
+    if seed is not None:
+        try:
+            seed_val: int | str = int(seed)
+        except (TypeError, ValueError):
+            seed_val = str(seed)
+        core.global_force_seed = seed_val
+
+    _ = hypothesis
+    _HYPOTHESIS_APPLIED_KEY = cfg_key
+
+
+def _is_hypothesis_test_obj(obj) -> bool:
+    if "hypothesis" not in sys.modules:
+        return False
+    return bool(getattr(obj, "is_hypothesis_test", False))
+
+
+def _is_hypothesis_testcase_class(cls) -> bool:
+    if "hypothesis" not in sys.modules or not isinstance(cls, type):
+        return False
+    if getattr(cls, "is_hypothesis_test", False):
+        return True
+    run_test = getattr(cls, "runTest", None)
+    if getattr(run_test, "is_hypothesis_test", False):
+        return True
+    try:
+        from hypothesis.stateful import GenericStateMachine
+
+        sm = getattr(cls, "state_machine_class", None)
+        if isinstance(sm, type) and issubclass(sm, GenericStateMachine):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _check_misplaced_hypothesis_decorators(node_id: str, obj) -> None:
+    if "hypothesis" not in sys.modules or _is_hypothesis_test_obj(obj):
+        return
+    from hypothesis.errors import InvalidArgument
+
+    if getattr(obj, "is_hypothesis_strategy_function", False):
+        raise InvalidArgument(
+            f"{node_id} is a function that returns a Hypothesis strategy, "
+            "not a test function. Use @given instead of @composite."
+        )
+    for name, attr in (
+        ("example", "hypothesis_explicit_examples"),
+        ("seed", "_hypothesis_internal_use_seed"),
+        ("settings", "_hypothesis_internal_settings_applied"),
+        ("reproduce_example", "_hypothesis_internal_use_reproduce_failure"),
+    ):
+        if hasattr(obj, attr):
+            raise InvalidArgument(
+                f"Using `@{name}` on a test without `@given` has no effect."
+            )
+
+
+@contextlib.contextmanager
+def _hypothesis_run_context(
+    node_id: str,
+    target,
+    is_parametrized: bool,
+    capture: bool,
+    stdout_buf: io.StringIO,
+    show_statistics: bool,
+):
+    stats_holder: list[str] = []
+    if "hypothesis" not in sys.modules:
+        yield stats_holder
+        return
+
+    is_hyp = _is_hypothesis_test_obj(target)
+    if is_hyp and is_parametrized:
+        from hypothesis import HealthCheck, settings as Settings
+
+        fn = getattr(target, "__func__", target)
+        current_settings = getattr(fn, "_hypothesis_internal_use_settings", Settings.default)
+        unwrapped = getattr(fn, "_hypothesis_internal_unwrapped_settings", current_settings)
+        fn._hypothesis_internal_unwrapped_settings = unwrapped
+        fn._hypothesis_internal_use_settings = Settings(
+            parent=unwrapped,
+            suppress_health_check={HealthCheck.differing_executors}
+            | set(unwrapped.suppress_health_check),
+        )
+        hyp_handle = getattr(target, "hypothesis", None)
+        inner_test = getattr(hyp_handle, "inner_test", None)
+        if inner_test is not None:
+            inner_test._hypothesis_internal_add_digest = node_id.encode()
+
+    from hypothesis.reporting import default as default_reporter, with_reporter
+    from hypothesis.statistics import collector, describe_statistics
+
+    def _reporter(msg) -> None:
+        text = msg if isinstance(msg, str) else repr(msg)
+        if capture:
+            stdout_buf.write(text + "\n")
+        else:
+            default_reporter(msg)
+
+    def _note_statistics(stats: dict) -> None:
+        stats["nodeid"] = node_id
+        stats_holder.append(describe_statistics(stats))
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(with_reporter(_reporter))
+        if show_statistics:
+            stack.enter_context(collector.with_value(_note_statistics))
+        yield stats_holder
 
 
 class _ScopeManager:
@@ -1039,6 +1284,7 @@ def _run_unittest_class(
     tb_style: str,
     capture: bool,
     timeout: int,
+    show_statistics: bool,
     emit,
 ) -> int:
     """Runs all selected methods on a `unittest.TestCase` subclass via `TestSuite`."""
@@ -1056,6 +1302,8 @@ def _run_unittest_class(
             self._err_buf = io.StringIO()
             self._ctx_out = None
             self._ctx_err = None
+            self._ctx_hyp = None
+            self._hyp_stats: list[str] = []
             self._has_alarm = False
             self._prev_handler = None
 
@@ -1063,16 +1311,34 @@ def _run_unittest_class(
             method_name = getattr(test, "_testMethodName", str(test))
             return node_map.get(method_name, f"{cls.__name__}::{method_name}")
 
+        def _stats_text(self) -> str | None:
+            if not self._hyp_stats:
+                return None
+            return "\n\n".join(self._hyp_stats)
+
         def startTest(self, test) -> None:
             super().startTest(test)
-            self._starts[self._node_for(test)] = time.perf_counter()
+            nid = self._node_for(test)
+            self._starts[nid] = time.perf_counter()
             self._out_buf = io.StringIO()
             self._err_buf = io.StringIO()
+            self._hyp_stats = []
             if capture:
                 self._ctx_out = contextlib.redirect_stdout(self._out_buf)
                 self._ctx_err = contextlib.redirect_stderr(self._err_buf)
                 self._ctx_out.__enter__()
                 self._ctx_err.__enter__()
+            method_name = getattr(test, "_testMethodName", "")
+            method_obj = getattr(test, method_name, None)
+            self._ctx_hyp = _hypothesis_run_context(
+                nid,
+                method_obj,
+                False,
+                capture,
+                self._out_buf,
+                show_statistics,
+            )
+            self._hyp_stats = self._ctx_hyp.__enter__()
             if timeout > 0 and hasattr(signal, "SIGALRM"):
                 def _on_timeout(_signum, _frame):
                     raise TimeoutError(f"Test exceeded timeout of {timeout}s")
@@ -1086,6 +1352,9 @@ def _run_unittest_class(
                 if self._prev_handler is not None:
                     signal.signal(signal.SIGALRM, self._prev_handler)
                 self._has_alarm = False
+            if self._ctx_hyp is not None:
+                self._ctx_hyp.__exit__(None, None, None)
+                self._ctx_hyp = None
             if self._ctx_err is not None:
                 self._ctx_err.__exit__(None, None, None)
                 self._ctx_err = None
@@ -1108,6 +1377,7 @@ def _run_unittest_class(
                 "traceback": None,
                 "stdout": self._out_buf.getvalue(),
                 "stderr": self._err_buf.getvalue(),
+                "hypothesis_stats": self._stats_text(),
             })
 
         def addFailure(self, test, err) -> None:
@@ -1122,6 +1392,7 @@ def _run_unittest_class(
                 "traceback": _format_traceback(err[0], err[1], err[2], tb_style),
                 "stdout": self._out_buf.getvalue(),
                 "stderr": self._err_buf.getvalue(),
+                "hypothesis_stats": self._stats_text(),
             })
 
         def addError(self, test, err) -> None:
@@ -1136,6 +1407,7 @@ def _run_unittest_class(
                 "traceback": _format_traceback(err[0], err[1], err[2], tb_style),
                 "stdout": self._out_buf.getvalue(),
                 "stderr": self._err_buf.getvalue(),
+                "hypothesis_stats": self._stats_text(),
             })
 
         def addSkip(self, test, reason) -> None:
@@ -1148,6 +1420,7 @@ def _run_unittest_class(
                 "traceback": None,
                 "stdout": self._out_buf.getvalue(),
                 "stderr": self._err_buf.getvalue(),
+                "hypothesis_stats": self._stats_text(),
             })
 
         def addExpectedFailure(self, test, err) -> None:
@@ -1160,6 +1433,7 @@ def _run_unittest_class(
                 "traceback": None,
                 "stdout": self._out_buf.getvalue(),
                 "stderr": self._err_buf.getvalue(),
+                "hypothesis_stats": self._stats_text(),
             })
 
         def addUnexpectedSuccess(self, test) -> None:
@@ -1172,6 +1446,7 @@ def _run_unittest_class(
                 "traceback": None,
                 "stdout": self._out_buf.getvalue(),
                 "stderr": self._err_buf.getvalue(),
+                "hypothesis_stats": self._stats_text(),
             })
 
     result = _OmniUnitResult()
@@ -1193,6 +1468,8 @@ def _execute_file_batch(
     max_failures = batch.get("max_failures")
     keyword_expr = batch.get("keyword_expr")
     marker_expr = batch.get("marker_expr")
+    hyp_cfg = batch.get("hypothesis") or {}
+    show_statistics = bool(hyp_cfg.get("show_statistics", False))
     items = batch["items"]
 
     fixtures: dict[str, _FixtureDef] = {}
@@ -1200,6 +1477,7 @@ def _execute_file_batch(
         for conftest_mod in _discover_conftests(project_root, file_path, conftest_cache):
             _collect_fixtures_from_object(conftest_mod, fixtures)
 
+        _configure_hypothesis(hyp_cfg)
         module = _load_module_from_path(file_path, project_root)
         _collect_fixtures_from_object(module, fixtures)
     except _SKIP_EXC_TYPES as exc:
@@ -1266,14 +1544,39 @@ def _execute_file_batch(
             try:
                 if class_name is not None:
                     cls = getattr(module, class_name)
-                    if issubclass(cls, unittest.TestCase):
+                    if isinstance(cls, type) and issubclass(cls, unittest.TestCase):
                         group_items = [item]
                         while idx + 1 < len(items) and items[idx + 1].get("class_name") == class_name:
                             idx += 1
                             group_items.append(items[idx])
-                        local_failures += _run_unittest_class(
-                            cls, group_items, tb_style, capture, timeout, emit
-                        )
+                        class_marks = list(module_marks) + _extract_marks(cls)
+                        is_hyp_cls = _is_hypothesis_testcase_class(cls)
+                        selected_unit_items = []
+                        for uitem in group_items:
+                            unode = uitem["node_id"]
+                            if keyword_expr and not _matches_filter_expr(
+                                keyword_expr, lambda atom, nid=unode.lower(): atom.lower() in nid
+                            ):
+                                continue
+                            if marker_expr:
+                                umethod = getattr(cls, uitem["function_name"], None)
+                                umarks = list(class_marks) + (_extract_marks(umethod) if umethod is not None else [])
+                                mark_set = {_mark_name(m) for m in umarks}
+                                if is_hyp_cls or (umethod is not None and _is_hypothesis_test_obj(umethod)):
+                                    mark_set.add("hypothesis")
+                                if not _matches_filter_expr(marker_expr, lambda atom, ms=mark_set: atom in ms):
+                                    continue
+                            selected_unit_items.append(uitem)
+                        if selected_unit_items:
+                            local_failures += _run_unittest_class(
+                                cls,
+                                selected_unit_items,
+                                tb_style,
+                                capture,
+                                timeout,
+                                show_statistics,
+                                emit,
+                            )
                         idx += 1
                         continue
                     class_marks = _extract_marks(cls)
@@ -1320,6 +1623,8 @@ def _execute_file_batch(
                 continue
 
             combined_marks = list(module_marks) + list(class_marks) + _extract_marks(raw_func)
+            if _is_hypothesis_test_obj(raw_func):
+                combined_marks.append(_MarkDecorator("hypothesis"))
             try:
                 param_cases = _expand_parametrize(combined_marks)
             except Exception:
@@ -1427,6 +1732,7 @@ def _execute_file_batch(
                         tb_style=tb_style,
                         capture=capture,
                         timeout=timeout,
+                        show_statistics=show_statistics,
                         emit=emit,
                     )
                     if outcome in ("failed", "error"):
@@ -1461,6 +1767,7 @@ def _run_single_case(
     tb_style: str,
     capture: bool,
     timeout: int,
+    show_statistics: bool,
     emit,
 ) -> str:
     started = time.perf_counter()
@@ -1486,6 +1793,7 @@ def _run_single_case(
     message = None
     tb_text = None
     setup_complete = False
+    hyp_stats: list[str] = []
 
     ctx_out = contextlib.redirect_stdout(stdout_buf) if capture else contextlib.nullcontext()
     ctx_err = contextlib.redirect_stderr(stderr_buf) if capture else contextlib.nullcontext()
@@ -1529,12 +1837,22 @@ def _run_single_case(
                     raise LookupError(f"fixture {pname!r} not found")
 
             setup_complete = True
-            if inspect.iscoroutinefunction(target):
-                asyncio.run(target(**kwargs))
-            else:
-                ret = target(**kwargs)
-                if inspect.isawaitable(ret):
-                    asyncio.run(ret)
+            _check_misplaced_hypothesis_decorators(node_id, target)
+            is_parametrized = bool(param_vals or indirect_vals or fixture_params)
+            with _hypothesis_run_context(
+                node_id,
+                target,
+                is_parametrized,
+                capture,
+                stdout_buf,
+                show_statistics,
+            ) as hyp_stats:
+                if inspect.iscoroutinefunction(target):
+                    asyncio.run(target(**kwargs))
+                else:
+                    ret = target(**kwargs)
+                    if inspect.isawaitable(ret):
+                        asyncio.run(ret)
 
             if xfail_info is not None:
                 if xfail_info["strict"]:
@@ -1599,6 +1917,7 @@ def _run_single_case(
         "traceback": tb_text,
         "stdout": stdout_buf.getvalue(),
         "stderr": stderr_buf.getvalue(),
+        "hypothesis_stats": "\n\n".join(hyp_stats) if hyp_stats else None,
     })
     return outcome
 

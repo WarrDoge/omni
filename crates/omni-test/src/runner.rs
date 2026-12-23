@@ -19,6 +19,21 @@ use crate::reporter::{SessionSummary, TestCaseResult, TestOutcome, print_case_pr
 const WORKER_SCRIPT: &str = include_str!("worker.py");
 const MAX_STDERR_TAIL_BYTES: usize = 64 * 1024;
 
+/// Runtime Hypothesis options forwarded to Python test workers.
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct HypothesisOptions {
+    pub profile: Option<String>,
+    pub verbosity: Option<String>,
+    pub show_statistics: bool,
+    pub seed: Option<String>,
+    pub explain: bool,
+    pub max_examples: Option<usize>,
+    pub deadline_ms: Option<u64>,
+    pub deadline_disabled: bool,
+    pub derandomize: Option<bool>,
+    pub database: Option<String>,
+}
+
 /// Runtime execution options for a test session.
 #[derive(Debug, Clone)]
 pub struct RunOptions {
@@ -33,6 +48,7 @@ pub struct RunOptions {
     pub tb_style: String,
     pub keyword_expr: Option<String>,
     pub marker_expr: Option<String>,
+    pub hypothesis: HypothesisOptions,
 }
 
 #[derive(Debug, Serialize)]
@@ -52,6 +68,7 @@ struct FileBatchPayload<'a> {
     max_failures: Option<usize>,
     keyword_expr: Option<&'a str>,
     marker_expr: Option<&'a str>,
+    hypothesis: &'a HypothesisOptions,
     items: Vec<BatchItem<'a>>,
 }
 
@@ -277,6 +294,7 @@ fn worker_loop(
             max_failures: remaining_failures,
             keyword_expr: options.keyword_expr.as_deref(),
             marker_expr: options.marker_expr.as_deref(),
+            hypothesis: &options.hypothesis,
             items,
         };
 

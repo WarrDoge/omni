@@ -1,6 +1,6 @@
 # omni
 
-An all-in-one Rust toolchain for Python projects in a single binary, combining forked `uv`, `ruff`, and `ty` with native Rust replacements for `pytest`, `shiv`/`pex`, `pre-commit`, and `poe-the-poet`.
+An all-in-one Rust toolchain for Python projects in a single binary, combining embedded `uv`, `ruff`, `ty`, and `prek` with native Rust replacements for `pytest` (with first-class Hypothesis support), `shiv`/`pex`, and `poe-the-poet`.
 
 All tool configuration lives centrally in `pyproject.toml`.
 
@@ -27,9 +27,9 @@ Pin a specific release or install directory with `OMNI_VERSION=v0.1.0` and `OMNI
 | Project & Packages | `omni init`, `add`, `remove`, `sync`, `lock`, `run`, `version`, `export`, `tree`, `audit`, `python`, `venv`, `pip`, `tool`, `build`, `publish`, `workspace`, `auth`, `cache` |
 | Lint & Format | `omni lint`, `format` (`fmt`), `rule`, `linter`, `analyze` |
 | Type Checking & LSP | `omni check` (`typecheck`), `explain`, `server` (`--lint` for linter LSP) |
-| Test Runner | `omni test` (`-k`, `-m`, `-n`, `-x`, `--maxfail`, `--lf`, `--ff`, `--collect-only`, `--timeout`, `--junitxml`) |
+| Test Runner | `omni test` (`-k`, `-m`, `-n`, `-x`, `--maxfail`, `--lf`, `--ff`, `--collect-only`, `--timeout`, `--junitxml`, `--hypothesis-profile`, `--hypothesis-seed`, `--hypothesis-verbosity`, `--hypothesis-show-statistics`, `--hypothesis-explain`) |
 | Bundler | `omni bundle` (`--mode shiv\|zipapp`, `-e`, `-c`, `-s`, `-o`, `--compile`, `omni bundle inspect`) |
-| Git Hooks | `omni hooks install\|uninstall\|run\|list\|validate` |
+| Git Hooks | `omni hooks install\|uninstall\|run\|list\|validate\|update\|cache` (embedded `prek`) |
 | Task Runner | `omni task` (`--list`, `--dry-run`, `--help-task`, `<task> [args...]`) |
 
 ## Configuration (`pyproject.toml`)
@@ -43,24 +43,23 @@ requires-python = ">=3.12"
 [project.scripts]
 my-app = "my_app.cli:main"
 
-[tool.omni]
-# Pin the project Python interpreter version (string or list, e.g. ["3.12", "3.13"]).
-# Preferred over `.python-version`; `omni init` and `omni python pin` write here.
-python-version = "3.12"
+[tool.uv]
+# Standard uv configuration in pyproject.toml
 
-[tool.omni.uv]
-# Also supports [tool.uv]
-
-[tool.omni.ruff]
-# Also supports [tool.ruff]
+[tool.ruff]
 line-length = 100
 
-[tool.omni.check]
-# Also supports [tool.omni.ty] and [tool.ty]
+[tool.ty]
+# Standard ty configuration in pyproject.toml
+# Pin Python versions with `.python-version` (`omni init` / `omni python pin`).
 
 [tool.omni.test]
 testpaths = ["tests"]
 workers = "auto"
+
+[tool.omni.test.hypothesis]
+# Optional defaults for Hypothesis tests (CLI --hypothesis-* flags override these)
+show-statistics = false
 
 [tool.omni.bundle]
 console-script = "my-app"
@@ -68,15 +67,19 @@ output = "dist/my-app.pyz"
 mode = "shiv"
 
 [tool.omni.hooks]
-default-stages = ["pre-commit"]
+# Also supports [tool.prek], prek.toml, and .pre-commit-config.yaml
+[[tool.omni.hooks.repos]]
+repo = "builtin"
+hooks = [
+    { id = "trailing-whitespace" },
+    { id = "end-of-file-fixer" },
+]
 
-[[tool.omni.hooks.hooks]]
-id = "trailing-whitespace"
-builtin = "trailing-whitespace"
-
-[[tool.omni.hooks.hooks]]
-id = "lint"
-builtin = "omni-lint"
+[[tool.omni.hooks.repos]]
+repo = "local"
+hooks = [
+    { id = "lint", name = "omni lint", entry = "omni lint", language = "system", types = ["python"] },
+]
 
 [tool.omni.task]
 env = { APP_ENV = "dev" }
@@ -89,13 +92,10 @@ ci = { parallel = ["lint", "test"] }
 
 ## Architecture (`crates/`)
 
-- `crates/omni` — unified single CLI binary
-- `crates/omni-package` — project, environment, and Python management (forked `uv`)
-- `crates/omni-lint` — Python linting, formatting, and AST/parser (forked `ruff`)
-- `crates/omni-types` — Python type checking and LSP (forked `ty`)
-- `crates/omni-test` — Rust-based test runner (`pytest` replacer)
+- `crates/omni` — unified single CLI binary embedding upstream `uv`, `ruff`, and `ty` directly via pinned Cargo git dependencies
+- `crates/omni-hooks` — Git hooks runner (embedded `prek`)
+- `crates/omni-test` — Rust-based test runner (`pytest` replacer with Hypothesis support)
 - `crates/omni-bundle` — Rust-based single-file bundler (`shiv`/`pex` replacer)
-- `crates/omni-hooks` — Rust-based git hooks runner (`pre-commit` replacer)
 - `crates/omni-task` — Rust-based task runner (`poe-the-poet` replacer)
 - `crates/omni-config` — shared `pyproject.toml` discovery and Python environment helpers
 
